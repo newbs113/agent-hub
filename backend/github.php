@@ -27,7 +27,7 @@ function ah_gh_store($db,$secret,$uid,$login,$token){
  // unique key an older build created). Replace this user's row in
  // a transaction; a pending-revoke row for THIS user is superseded
  // by the fresh connect, other users' rows are untouched, so
- // switch-account <github-user><-><github-user> is never blocked.
+ // switch-account newbs113<->arasxjoe is never blocked.
  $enc=base64_encode($iv.$tag.$ct);$now=time();
  $own=!$db->inTransaction();if($own)$db->beginTransaction();
  try{
@@ -63,7 +63,7 @@ if($action==='connect'){
  // v1.6.4: prompt=select_account (official GitHub OAuth parameter)
  // forces the account picker, so Connect/Switch can pick another
  // GitHub account instead of silently reusing the browser default.
- $q=['client_id'=>$clientId,'redirect_uri'=>$redirect,'scope'=>'repo read:user user:email','state'=>$_SESSION['gh_state'],'prompt'=>'select_account'];
+ $q=['client_id'=>$clientId,'redirect_uri'=>$redirect,'scope'=>'read:user user:email' /* v1.7.7: no repo API used; re-auth with repo scope only when Push ships */,'state'=>$_SESSION['gh_state'],'prompt'=>'select_account'];
  if(!empty($_GET['login']))$q['login']=preg_replace('/[^A-Za-z0-9-]/','',$_GET['login']);
  header('Location: https://github.com/login/oauth/authorize?'.http_build_query($q));
  exit;

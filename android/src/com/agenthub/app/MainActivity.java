@@ -30,7 +30,7 @@ import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v1.7.6";
+    static final String APP_VERSION = "v1.7.8";
     static final String[] PROVIDERS = {"Muse", "Claude", "Gemini", "ChatGPT", "Grok", "DeepSeek"};
     static final String[] COMPANIES = {"Meta", "Anthropic", "Google", "OpenAI", "xAI", "DeepSeek"};
     static final int[] MEDIA_PALETTE = {0xFF009B8D, 0xFFE55D5D, 0xFF4D88FF, 0xFFF2B441, 0xFF9366F9, 0xFF4CC970};
@@ -44,6 +44,7 @@ public class MainActivity extends Activity {
     LinearLayout topBar, content, bottomDock;
     ScrollView scrollView;
     SharedPreferences prefs;
+    SharedPreferences rawPrefs;
     Typeface fontReg, fontMed, fontSemi, fontBold;
     Handler handler = new Handler(Looper.getMainLooper());
     int buildGen = 0; // v1.6.8 ghost guard: async UI work is gen-bound
@@ -352,7 +353,13 @@ public class MainActivity extends Activity {
             // on Joe's device (ghost titles/cards on every transition).
             getWindow().setBackgroundDrawable(new ColorDrawable(0xFF080912));
         }
-        prefs = getSharedPreferences("agenthub", 0);
+        rawPrefs = getSharedPreferences("agenthub", 0);
+        // v1.7.8: active account partition encrypted at rest (AES-GCM
+        // AndroidKeyStore, AAD per key) via a transparent wrapper.
+        // Snapshot non-aktif sudah terenkripsi sejak v1.6.7; partisi
+        // aktif tidak lagi plaintext di shared_prefs.
+        prefs = new EncPrefs(rawPrefs);
+        migrateActiveEncryption();
         migrateTemplates141();
         migrateTemplates142();
         migrateTemplates152();
@@ -772,6 +779,121 @@ public class MainActivity extends Activity {
     static final String[] ACCT_PREFIXES = {"chat_", "delSeed_", "agentMeta_", "legacy_unmapped_"};
     static final String[] ACCT_BOOL_PREFIXES = {"read_", "proj_"};
     String activeAccount() { return prefs.getString("activeAccount", ""); }
+
+    boolean isEncKey(String k) {
+        return isAcctKey(k) || "activeAccount".equals(k)
+                || "accountDisplayName".equals(k) || "githubBind".equals(k)
+                || k.startsWith("discoverCache");
+    }
+    void migrateActiveEncryption() {
+        // One-time in-place migration: plaintext acct values are
+        // rewritten encrypted (encrypt->verify inside the editor);
+        // already-encrypted snapshots/tokens are untouched.
+        try {
+            for (Map.Entry<String, ?> e : new HashMap<>(rawPrefs.getAll()).entrySet()) {
+                String k = e.getKey();
+                if (!isEncKey(k)) continue;
+                if (e.getValue() instanceof Boolean)
+                    prefs.edit().putBoolean(k, (Boolean) e.getValue()).apply();
+                else if (e.getValue() instanceof String
+                        && !((String) e.getValue()).startsWith("enc1:"))
+                    prefs.edit().putString(k, (String) e.getValue()).apply();
+            }
+        } catch (Exception ignored) {}
+    }
+    class EncPrefs implements SharedPreferences {
+        final SharedPreferences raw;
+        EncPrefs(SharedPreferences r) { raw = r; }
+        String dec(String k, String v) {
+            try { return decryptText("agenthub_active", "active:" + k, v); }
+            catch (Exception e) { return null; }
+        }
+        public Map<String, ?> getAll() {
+            Map<String, Object> out = new HashMap<>();
+            for (Map.Entry<String, ?> e : raw.getAll().entrySet()) {
+                String k = e.getKey(); Object v = e.getValue();
+                if (isEncKey(k) && v instanceof String
+                        && ((String) v).startsWith("enc1:")) {
+                    String d = dec(k, (String) v);
+                    if (d == null) continue;
+                    if (d.startsWith("b:")) out.put(k, "b:1".equals(d));
+                    else out.put(k, d);
+                } else out.put(k, v);
+            }
+            return out;
+        }
+        public String getString(String k, String def) {
+            Object v = raw.getAll().get(k);
+            if (v == null) return def;
+            if (v instanceof Boolean) return String.valueOf(v);
+            String str = String.valueOf(v);
+            if (isEncKey(k) && str.startsWith("enc1:")) {
+                String d = dec(k, str);
+                return d == null ? def : d;
+            }
+            return str;
+        }
+        public boolean getBoolean(String k, boolean def) {
+            Object v = raw.getAll().get(k);
+            if (v == null) return def;
+            if (v instanceof Boolean) return (Boolean) v;
+            String str = String.valueOf(v);
+            if (isEncKey(k) && str.startsWith("enc1:")) {
+                String d = dec(k, str);
+                return d == null ? def : "b:1".equals(d) || "true".equals(d);
+            }
+            return Boolean.parseBoolean(str);
+        }
+        public int getInt(String k, int def) {
+            try { return raw.getInt(k, def); } catch (Exception e) { return def; }
+        }
+        public long getLong(String k, long def) {
+            try { return raw.getLong(k, def); } catch (Exception e) { return def; }
+        }
+        public float getFloat(String k, float def) {
+            try { return raw.getFloat(k, def); } catch (Exception e) { return def; }
+        }
+        public Set<String> getStringSet(String k, Set<String> def) {
+            try { return raw.getStringSet(k, def); } catch (Exception e) { return def; }
+        }
+        public boolean contains(String k) { return raw.contains(k); }
+        public Editor edit() { return new EncEditor(raw.edit()); }
+        public void registerOnSharedPreferenceChangeListener(
+                OnSharedPreferenceChangeListener l) {
+            raw.registerOnSharedPreferenceChangeListener(l);
+        }
+        public void unregisterOnSharedPreferenceChangeListener(
+                OnSharedPreferenceChangeListener l) {
+            raw.unregisterOnSharedPreferenceChangeListener(l);
+        }
+        class EncEditor implements Editor {
+            final Editor ed;
+            EncEditor(Editor e) { ed = e; }
+            public Editor putString(String k, String v) {
+                if (v == null) { ed.remove(k); return this; }
+                if (!isEncKey(k) || v.startsWith("enc1:")) { ed.putString(k, v); return this; }
+                try {
+                    String enc = encryptText("agenthub_active", "active:" + k, v);
+                    if (!v.equals(decryptText("agenthub_active", "active:" + k, enc)))
+                        throw new Exception("verify");
+                    ed.putString(k, enc);
+                } catch (Exception e) { ed.remove(k); } // never plaintext
+                return this;
+            }
+            public Editor putBoolean(String k, boolean v) {
+                if (!isEncKey(k)) { ed.putBoolean(k, v); return this; }
+                return putString(k, v ? "b:1" : "b:0");
+            }
+            public Editor putInt(String k, int v) { ed.putInt(k, v); return this; }
+            public Editor putLong(String k, long v) { ed.putLong(k, v); return this; }
+            public Editor putFloat(String k, float v) { ed.putFloat(k, v); return this; }
+            public Editor putStringSet(String k, Set<String> v) { ed.putStringSet(k, v); return this; }
+            public Editor remove(String k) { ed.remove(k); return this; }
+            public Editor clear() { ed.clear(); return this; }
+            public boolean commit() { return ed.commit(); }
+            public void apply() { ed.apply(); }
+        }
+    }
     Set<String> serverKnown(String table) {
         Set<String> s = new HashSet<>();
         for (String ln : prefs.getString("serverKnown_" + table, "").split("\n"))
@@ -1179,11 +1301,12 @@ public class MainActivity extends Activity {
         if (sessionToken().isEmpty() || applyingSync || activeAccount().isEmpty()) return;
         String[] a = line.split("\\|", -1);
         String detail = line.contains("|") ? line.substring(line.indexOf('|') + 1) : "";
-        detail = detail.replaceAll("\\|sid:\\d+", "").replaceAll("\\|Joined:@[^|]*", "");
+        detail = detail.replaceAll("\\|sid:\\d+", "").replaceAll("\\|rid:\\d+", "")
+                .replaceAll("\\|Joined:@[^|]*", "");
         int vi = 2;
         JSONObject bj = itemJson(a[0], detail, visOf(a, vi));
-        if ("spaces".equals(table)) {
-            int sid = sidOfRecord(a);
+        if ("spaces".equals(table) || "projects".equals(table)) {
+            int sid = ridOfRecord(a);
             try { if (sid > 0 && bj != null) bj.put("id", sid); } catch (Exception ignored) {}
         }
         api("POST", table, bj, o -> {});
@@ -1203,6 +1326,48 @@ public class MainActivity extends Activity {
     void addTombstone(String table, String name) {
         Set<String> t = tombstones(); t.add(table + "|" + name);
         prefs.edit().putString("deletedRecords", String.join("\n", t)).apply();
+    }
+    // v1.7.8 key-by-ID: tombstone/copy/hidden/serverKnown carry the
+    // server id when known, so deleting one of two same-name records
+    // leaves the other utuh. Legacy name entries still match by name
+    // (pre-v1.7.8 deletes), new deletes are id-exact.
+    int ridOfRecord(String[] x) {
+        if (x == null) return 0;
+        for (String f : x) if (f != null && (f.startsWith("rid:") || f.startsWith("sid:")))
+            try { return Integer.parseInt(f.substring(4)); } catch (Exception e) {}
+        return 0;
+    }
+    boolean isTombstonedId(String table, String name, int id) {
+        Set<String> t = tombstones();
+        if (id > 0 && t.contains(table + "|id:" + id + "|" + name)) return true;
+        return t.contains(table + "|" + name);
+    }
+    void addTombstoneId(String table, String name, int id) {
+        if (id <= 0) { addTombstone(table, name); return; }
+        Set<String> t = tombstones(); t.add(table + "|id:" + id + "|" + name);
+        prefs.edit().putString("deletedRecords", String.join("\n", t)).apply();
+    }
+    void clearTombstoneId(String table, String name, int id) {
+        Set<String> t = tombstones();
+        boolean ch = t.remove(table + "|" + name);
+        if (id > 0) ch |= t.remove(table + "|id:" + id + "|" + name);
+        if (ch) prefs.edit().putString("deletedRecords", String.join("\n", t)).apply();
+    }
+    boolean isDeletedCopyId(String table, String name, int id) {
+        Set<String> t = deletedCopies();
+        if (id > 0 && t.contains(table + "|id:" + id + "|" + name)) return true;
+        return t.contains(table + "|" + name);
+    }
+    void addDeletedCopyId(String table, String name, int id) {
+        if (id <= 0) { addDeletedCopy(table, name); return; }
+        Set<String> t = deletedCopies(); t.add(table + "|id:" + id + "|" + name);
+        prefs.edit().putString("deletedCopies", String.join("\n", t)).apply();
+    }
+    void clearDeletedCopyId(String table, String name, int id) {
+        Set<String> t = deletedCopies();
+        boolean ch = t.remove(table + "|" + name);
+        if (id > 0) ch |= t.remove(table + "|id:" + id + "|" + name);
+        if (ch) prefs.edit().putString("deletedCopies", String.join("\n", t)).apply();
     }
     // Deleted Discover copies: tombstone-equivalent until server confirms,
     // so sync cannot revive a copy the client deleted.
@@ -1263,10 +1428,14 @@ public class MainActivity extends Activity {
         pushDeleteMatch(table, name, vis, fromDiscover, false);
     }
     void pushDeleteMatch(String table, String name, String vis, Boolean fromDiscover, boolean silent) {
+        pushDeleteMatch(table, name, vis, fromDiscover, silent, 0);
+    }
+    void pushDeleteMatch(String table, String name, String vis, Boolean fromDiscover, boolean silent, int rid) {
         if (sessionToken().isEmpty() || activeAccount().isEmpty()) return; // tombstone retries on owner sync
         try {
             JSONObject item = new JSONObject();
             item.put("table", table); item.put("name", name);
+            if (rid > 0) item.put("id", rid);
             if (vis != null) item.put("visibility", vis);
             if (fromDiscover != null) item.put("copy", fromDiscover.booleanValue());
             JSONObject body = new JSONObject();
@@ -1282,9 +1451,9 @@ public class MainActivity extends Activity {
                     if (!silent) toastNow("Deleted here \u00b7 still in Discover, link account in Settings", Toast.LENGTH_LONG);
                 }
                 else if (fromDiscover != null && fromDiscover)
-                    clearDeletedCopy(table, name);
+                    clearDeletedCopyId(table, name, rid);
                 else
-                    clearTombstone(table, name);
+                    clearTombstoneId(table, name, rid);
             });
         } catch (Exception ignored) {}
     }
@@ -1300,7 +1469,16 @@ public class MainActivity extends Activity {
                 int sep = t.indexOf('|'); if (sep < 0) continue;
                 JSONObject item = new JSONObject();
                 item.put("table", t.substring(0, sep));
-                item.put("name", t.substring(sep + 1));
+                String rest = t.substring(sep + 1);
+                if (rest.startsWith("id:")) {
+                    int sep2 = rest.indexOf('|');
+                    if (sep2 > 3) {
+                        try { item.put("id", Integer.parseInt(rest.substring(3, sep2))); }
+                        catch (Exception ignored) {}
+                        rest = rest.substring(sep2 + 1);
+                    }
+                }
+                item.put("name", rest);
                 item.put("copy", false);
                 items.put(item);
             }
@@ -1325,7 +1503,7 @@ public class MainActivity extends Activity {
                 if (res != null) for (int i = 0; i < res.length(); i++) {
                     JSONObject x = res.optJSONObject(i); if (x == null) continue;
                     if (x.optInt("deleted") > 0 || x.optInt("exists_public") == 0)
-                        clearTombstone(x.optString("table"), x.optString("name"));
+                        clearTombstoneId(x.optString("table"), x.optString("name"), x.optInt("id"));
                 }
             });
         } catch (Exception ignored) {}
@@ -1370,12 +1548,21 @@ public class MainActivity extends Activity {
         return l;
     }
     void collectMissing(List<Object[]> jobs, JSONObject server, String table, List<String> local) {
-        Set<String> have = new HashSet<>();
-        Map<String, String> haveDetail = new HashMap<>();
+        Set<String> have = new HashSet<>(), haveIds = new HashSet<>();
+        Map<String, String> haveDetail = new HashMap<>(), haveDetailId = new HashMap<>();
+        Map<String, Integer> nameCount = new HashMap<>();
         JSONArray arr = server.optJSONArray(table);
         if (arr != null) for (int i = 0; i < arr.length(); i++) {
             JSONObject x = arr.optJSONObject(i);
-            if (x != null) { have.add(x.optString("name")); haveDetail.put(x.optString("name"), x.optString("detail")); }
+            if (x != null) {
+                have.add(x.optString("name"));
+                nameCount.put(x.optString("name"), nameCount.getOrDefault(x.optString("name"), 0) + 1);
+                if (x.optInt("id") > 0) {
+                    haveIds.add("id:" + x.optInt("id"));
+                    haveDetailId.put("id:" + x.optInt("id"), x.optString("detail"));
+                }
+                haveDetail.put(x.optString("name"), x.optString("detail"));
+            }
         }
         Set<String> hidden = hiddenMediaSet();
         Set<String> prevServer = serverKnown(table);
@@ -1385,9 +1572,10 @@ public class MainActivity extends Activity {
             if ("agents".equals(table) && a.length > 1 && isTemplateAgent(a[1].trim(), a[0].trim())) continue;
             boolean copy = line.contains("From Discover");
             if (line.contains("Joined:@")) continue; // member, not owner
-            if (copy && isDeletedCopy(table, a[0])) continue;
-            if (!copy && isTombstoned(table, a[0])) continue;
-            if ("media".equals(table) && !copy && hidden.contains(a[0])) continue;
+            int lrid = ridOfRecord(a);
+            if (copy && isDeletedCopyId(table, a[0], lrid)) continue;
+            if (!copy && isTombstonedId(table, a[0], lrid)) continue;
+            if ("media".equals(table) && !copy && lrid <= 0 && hidden.contains(a[0])) continue;
             if ("media".equals(table) && !mediaLineHasFile(line)) continue;
             // v1.5.6/7: media records are created only by the binary
             // upload endpoint. Pushing a record here made Public ghosts
@@ -1396,21 +1584,25 @@ public class MainActivity extends Activity {
             // v1.6.3: if a record was previously known on the server for
             // this account and is now absent from sync, the server deleted
             // it (cleanup / cross-device delete) — never push it back.
-            if (!have.contains(a[0]) && prevServer.contains(a[0])) continue;
+            boolean onServer = lrid > 0 ? haveIds.contains("id:" + lrid)
+                    : have.contains(a[0]) && nameCount.getOrDefault(a[0], 0) == 1;
+            if (!onServer && (prevServer.contains("id:" + lrid)
+                    || (lrid <= 0 && prevServer.contains(a[0])))) continue;
             String detail = line.contains("|") ? line.substring(line.indexOf('|') + 1) : "";
-            detail = detail.replaceAll("\\|sid:\\d+", "").replaceAll("\\|Joined:@[^|]*", "");
+            detail = detail.replaceAll("\\|sid:\\d+", "").replaceAll("\\|rid:\\d+", "")
+                    .replaceAll("\\|Joined:@[^|]*", "");
             // v1.6.1: project agents/workflow live in detail; if the
             // server row is missing them, push an upsert so Discover
             // detail shows what the client actually saved.
-            if (have.contains(a[0])
-                    && !(("projects".equals(table) || "spaces".equals(table)) && !copy && !detail.equals(haveDetail.get(a[0]))))
+            String serverDetail = lrid > 0 ? haveDetailId.get("id:" + lrid)
+                    : haveDetail.get(a[0]);
+            if (onServer
+                    && !(("projects".equals(table) || "spaces".equals(table)) && !copy && !detail.equals(serverDetail)))
                 continue;
-            String cleanDetail = detail.replaceAll("\\|sid:\\d+", "")
-                    .replaceAll("\\|Joined:@[^|]*", "");
+            String cleanDetail = detail;
             JSONObject bj = itemJson(a[0], cleanDetail, visOf(a, 2));
-            if ("spaces".equals(table) && bj != null) {
-                int sid = sidOfRecord(a);
-                try { if (sid > 0) bj.put("id", sid); } catch (Exception ignored) {}
+            if (("spaces".equals(table) || "projects".equals(table)) && bj != null) {
+                try { if (lrid > 0) bj.put("id", lrid); } catch (Exception ignored) {}
             }
             jobs.add(new Object[]{table, bj});
         }
@@ -1443,7 +1635,7 @@ public class MainActivity extends Activity {
                     prefs.edit().putString("accountDisplayName", me.optString("name")).apply();
                 // v1.7.0: GitHub Connected = server truth only
                 // (github_tokens active). Old session provider/name
-                // revived <github-user> Connected after disconnect.
+                // revived arasxjoe Connected after disconnect.
                 JSONObject gh = me.optJSONObject("github");
                 if (gh != null) {
                     if (gh.optBoolean("connected", false) && githubExplicitHere())
@@ -1497,21 +1689,31 @@ public class MainActivity extends Activity {
     void applyTable(JSONObject o, String table, String key) {
         JSONArray arr = o.optJSONArray(table); if (arr == null) return;
         StringBuilder sb = new StringBuilder();
-        Set<String> seen = new HashSet<>(), hidden = hiddenMediaSet();
+        Set<String> seen = new HashSet<>(), seenIds = new HashSet<>(), hidden = hiddenMediaSet();
         Set<String> prevServer = serverKnown(table), nowServer = new HashSet<>();
+        // Legacy hiddenMedia is name-keyed: ambiguous same-name rows
+        // must not all vanish; id tombstones decide those.
+        Map<String, Integer> srvNameCount = new HashMap<>();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject x0 = arr.optJSONObject(i);
+            if (x0 != null) srvNameCount.put(x0.optString("name"),
+                    srvNameCount.getOrDefault(x0.optString("name"), 0) + 1);
+        }
         for (int i = 0; i < arr.length(); i++) {
             JSONObject x = arr.optJSONObject(i); if (x == null) continue;
             String name = x.optString("name");
             if (name.trim().isEmpty()) continue;
-            nowServer.add(name);
-            if (seen.contains(name)) continue;
+            int xid = x.optInt("id");
+            nowServer.add(xid > 0 ? "id:" + xid : name);
+            if (xid > 0 ? seenIds.contains("id:" + xid) : seen.contains(name)) continue;
             String d = x.optString("detail");
             boolean copy = d.contains("From Discover");
             // Tombstone wins over server until DELETE is confirmed.
-            if (copy && isDeletedCopy(table, name)) continue;
-            if (!copy && isTombstoned(table, name)) continue;
+            if (copy && isDeletedCopyId(table, name, xid)) continue;
+            if (!copy && isTombstonedId(table, name, xid)) continue;
             if ("media".equals(table)) {
-                if (!copy && hidden.contains(name)) continue;
+                if (!copy && hidden.contains(name)
+                        && srvNameCount.getOrDefault(name, 0) == 1) continue;
                 // Server record without a valid file never renders.
                 if (x.has("file_ok") && x.optInt("file_ok") == 0) continue;
                 // v1.5.6: old backends call local-uri records file_ok;
@@ -1549,9 +1751,12 @@ public class MainActivity extends Activity {
                 }
             }
             seen.add(name);
+            if (xid > 0) seenIds.add("id:" + xid);
             if (sb.length() > 0) sb.append("\n");
             sb.append(name);
             if (!d.isEmpty()) sb.append("|").append(d);
+            if (("projects".equals(table) || "media".equals(table)) && xid > 0)
+                sb.append("|rid:").append(xid);
             // v1.6.4: joined Public space (member, not owner). Marker
             // blocks push-as-own and owner-delete; leave instead.
             if ("spaces".equals(table) && x.has("mine") && x.optInt("mine") == 0)
@@ -1564,17 +1769,22 @@ public class MainActivity extends Activity {
         // server-storage media absent from the server response.
         for (String line : linesOf(key)) {
             String[] a = line.split("\\|", -1);
-            if (a[0].trim().isEmpty() || seen.contains(a[0])) continue;
-            if (prevServer.contains(a[0])) continue;
+            int lrid = ridOfRecord(a);
+            if (a[0].trim().isEmpty()) continue;
+            if (lrid > 0 ? seenIds.contains("id:" + lrid)
+                    : seen.contains(a[0]) && srvNameCount.getOrDefault(a[0], 0) == 1) continue;
+            if (prevServer.contains("id:" + lrid)
+                    || (lrid <= 0 && prevServer.contains(a[0]))) continue;
             boolean copy = line.contains("From Discover");
-            if (copy && isDeletedCopy(table, a[0])) continue;
-            if (!copy && isTombstoned(table, a[0])) continue;
-            if ("media".equals(table) && !copy && hidden.contains(a[0])) continue;
+            if (copy && isDeletedCopyId(table, a[0], lrid)) continue;
+            if (!copy && isTombstonedId(table, a[0], lrid)) continue;
+            if ("media".equals(table) && !copy && lrid <= 0 && hidden.contains(a[0])) continue;
             if ("media".equals(table) && !mediaLineHasFile(line)) continue;
             if ("media".equals(table) && a.length > 1
                     && (a[1].startsWith("https://agent-hub.biz.id/storage/") || a[1].startsWith("storage/")))
                 continue;
             seen.add(a[0]);
+            if (lrid > 0) seenIds.add("id:" + lrid);
             if (sb.length() > 0) sb.append("\n");
             sb.append(line);
         }
@@ -2499,9 +2709,13 @@ public class MainActivity extends Activity {
             }
         }
         List<String> lines = new ArrayList<>();
+        int newRid = ridOfRecord(line.split("\\|", -1));
         for (String ln : prefs.getString(key, "").split("\n")) {
             if (ln.trim().isEmpty()) continue;
-            if (ln.split("\\|", -1)[0].equals(name)) continue; // replace, never duplicate
+            // v1.7.8: same-name records coexist; replace only the
+            // exact same line or the same server id.
+            if (ln.equals(line)) continue;
+            if (newRid > 0 && ridOfRecord(ln.split("\\|", -1)) == newRid) continue;
             lines.add(ln);
         }
         lines.add(line);
@@ -2644,7 +2858,7 @@ public class MainActivity extends Activity {
             }
             ed.putString("media_items", String.join("\n", out));
         }
-        // GitHub "connected as <github-user>" was a code default, not a session
+        // GitHub "connected as newbs113" was a code default, not a session
         if (!prefs.contains("githubUser")) ed.remove("githubConnected");
         ed.putBoolean("migrated_v142", true).apply();
     }
@@ -2812,8 +3026,8 @@ public class MainActivity extends Activity {
             List<String[]> items = spaces();
             items.removeIf(it -> dsid > 0 ? sidOfRecord(it) == dsid : it[0].equals(name));
             replaceItems("spaces", items, new String[][]{});
-            addTombstone("spaces", name);
-            pushDelete("spaces", name);
+            addTombstoneId("spaces", name, dsid);
+            pushDeleteMatch("spaces", name, null, false, false, dsid);
             prefs.edit().remove(chatKey(name, dsid))
                     .remove("read_" + activeAccount() + "_s" + dsid)
                     .remove("delSeed_" + activeAccount() + "_s" + dsid).apply();
@@ -2827,17 +3041,18 @@ public class MainActivity extends Activity {
         confirm("Delete project?", "Delete \"" + name + "\"?", "Delete", () -> {
             List<String[]> items = projects();
             String[] rec = null;
-            for (String[] it : items) if (it[0].equals(name)) rec = it;
+            for (String[] it : items) if (it[0].equals(name)) { rec = it; break; }
             boolean copy = rec != null && String.join("|", rec).contains("From Discover");
-            items.removeIf(it -> it[0].equals(name));
+            int drid = ridOfRecord(rec);
+            items.removeIf(it -> drid > 0 ? ridOfRecord(it) == drid : it[0].equals(name));
             replaceItems("projects", items, new String[][]{});
             List<String> arch = new ArrayList<>(Arrays.asList(prefs.getString("archivedProjects", "").split("\n")));
             arch.remove(name); arch.removeIf(String::isEmpty);
             prefs.edit().putString("archivedProjects", String.join("\n", arch)).apply();
-            if (copy) { addDeletedCopy("projects", name); pushDeleteMatch("projects", name, "Private", true); }
+            if (copy) { addDeletedCopyId("projects", name, drid); pushDeleteMatch("projects", name, "Private", true, false, drid); }
             else {
-                addTombstone("projects", name);
-                pushDeleteMatch("projects", name, rec != null && rec.length > 2 ? rec[2] : null, false);
+                addTombstoneId("projects", name, drid);
+                pushDeleteMatch("projects", name, rec != null && rec.length > 2 ? rec[2] : null, false, false, drid);
             }
             tab = "Project"; screen = "main";
             toast1("Deleted");
@@ -3344,7 +3559,7 @@ public class MainActivity extends Activity {
             if (x.trim().isEmpty()) continue;
             l.add(pad(x.split("\\|", -1), 5));
         }
-        l.removeIf(x -> isTombstoned("spaces", x[0]) && sidOfRecord(x) == 0);
+        l.removeIf(x -> isTombstonedId("spaces", x[0], sidOfRecord(x)));
         return l;
     }
 
@@ -4083,8 +4298,10 @@ public class MainActivity extends Activity {
         Set<String> h = hiddenMediaSet();
         l.removeIf(x -> {
             boolean copy = String.join("|", x).contains("From Discover");
-            if (copy && isDeletedCopy("media", x[0])) return true;
-            if (!copy && (h.contains(x[0]) || isTombstoned("media", x[0]))) return true;
+            int mrid = ridOfRecord(x);
+            if (copy && isDeletedCopyId("media", x[0], mrid)) return true;
+            if (!copy && ((mrid <= 0 && h.contains(x[0]))
+                    || isTombstonedId("media", x[0], mrid))) return true;
             return x.length < 2 || x[1].trim().isEmpty(); // no file, no card
         });
         for (String[] x : l)
@@ -4395,20 +4612,21 @@ public class MainActivity extends Activity {
     void deleteMedia(String[] x) {
         confirm("Delete media?", "Delete \"" + x[0] + "\"?", "Delete", () -> {
             boolean copy = String.join("|", x).contains("From Discover");
+            int drid = ridOfRecord(x);
             List<String[]> items = mediaItems();
-            items.removeIf(it -> it[0].equals(x[0]));
+            items.removeIf(it -> drid > 0 ? ridOfRecord(it) == drid : it[0].equals(x[0]));
             replaceItems("media_items", items, mediaDefaults());
-            if (!copy) {
+            if (!copy && drid <= 0) {
                 Set<String> hidden = hiddenMediaSet();
                 hidden.add(x[0]);
                 prefs.edit().putString("hiddenMedia", String.join("\n", hidden)).apply();
             }
             // v1.5.3: actually delete the server record too (incl. Public),
             // so it leaves Discover. A Discover copy deletes only itself.
-            if (copy) { addDeletedCopy("media", x[0]); pushDeleteMatch("media", x[0], "Private", true); }
+            if (copy) { addDeletedCopyId("media", x[0], drid); pushDeleteMatch("media", x[0], "Private", true, false, drid); }
             else {
-                addTombstone("media", x[0]);
-                pushDeleteMatch("media", x[0], x.length > 2 ? x[2] : null, false);
+                addTombstoneId("media", x[0], drid);
+                pushDeleteMatch("media", x[0], x.length > 2 ? x[2] : null, false, false, drid);
             }
             tab = "Media";
             screen = "main";
@@ -4791,7 +5009,8 @@ public class MainActivity extends Activity {
     List<String[]> projects() {
         List<String[]> l = savedItems("projects", projectDefaults(), 6);
         l.removeIf(x -> String.join("|", x).contains("From Discover")
-                ? isDeletedCopy("projects", x[0]) : isTombstoned("projects", x[0]));
+                ? isDeletedCopyId("projects", x[0], ridOfRecord(x))
+                : isTombstonedId("projects", x[0], ridOfRecord(x)));
         Set<String> arch = new HashSet<>(Arrays.asList(prefs.getString("archivedProjects", "").split("\n")));
         for (String[] x : l) {
             if (arch.contains(x[0])) x[3] = "Archived";
@@ -5892,7 +6111,7 @@ public class MainActivity extends Activity {
                         // Own record deleted on this device never reappears,
                         // incl. legacy unlinked owner rows (*.local) whose
                         // Public original is still awaiting identity link.
-                        if (isTombstoned(table, nm) && (mine || x.optInt("legacy") == 1)) {
+                        if (isTombstonedId(table, nm, x.optInt("id")) && (mine || x.optInt("legacy") == 1)) {
                             if (!mine) hiddenLegacy[0]++;
                             continue;
                         }
@@ -5908,7 +6127,7 @@ public class MainActivity extends Activity {
                             // Tombstone hides only own/legacy media,
                             // never another client's same-name Public.
                             if ((mine || x.optInt("legacy") == 1)
-                                    && (isTombstoned(table, nm) || hiddenMediaSet().contains(nm))) {
+                                    && (isTombstonedId(table, nm, x.optInt("id")) || hiddenMediaSet().contains(nm))) {
                                 pushDeleteMatch("media", nm, "Public", false, true);
                                 continue;
                             }
@@ -5918,7 +6137,7 @@ public class MainActivity extends Activity {
                                 // server delete so the record itself goes.
                                 if ((mine || x.optInt("legacy") == 1)
                                         && nm.startsWith("Screenshot")) {
-                                    addTombstone("media", nm);
+                                    addTombstoneId("media", nm, x.optInt("id"));
                                     pushDeleteMatch("media", nm, "Public", false, true);
                                 }
                                 continue;
@@ -5927,7 +6146,7 @@ public class MainActivity extends Activity {
                         String author = ow.isEmpty() ? "" : "@" + ow.split("@")[0];
                         String id = String.valueOf(x.optInt("id"));
                         if ("spaces".equals(table)) {
-                            if (isTombstoned(table, nm) && mine) continue;
+                            if (isTombstonedId(table, nm, x.optInt("id")) && mine) continue;
                             String meta = (author.isEmpty() ? "Public space" : "by " + author + " \u00b7 Public space");
                             String desc = x.optString("detail").trim();
                             if (!desc.isEmpty()) meta = desc + " \u00b7 " + meta;

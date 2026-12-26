@@ -234,7 +234,7 @@ function ah_github_status($db,$u){
  try{$st=$db->prepare("SELECT gh_login FROM github_tokens WHERE user_id=? AND status='active'");$st->execute([(int)$u]);$l=$st->fetchColumn();return ['connected'=>$l?true:false,'login'=>$l?:''];}catch(Exception $e){return ['connected'=>false,'login'=>''];}
 }
 if($action==='sync'){
- $u=uid();$r=[];$r['cleaned']=ah_cleanup_bug_copies($db);ah_dedupe_agents($db,$u);
+ $u=uid();if(!ah_rate_ok_user($db,'sync',180,$u))out(['error'=>'too many requests'],429);$r=[];$r['cleaned']=ah_cleanup_bug_copies($db);ah_dedupe_agents($db,$u);
  $st=$db->prepare('SELECT email,plan FROM users WHERE id=?');$st->execute([$u]);$r['me']=$st->fetch(PDO::FETCH_ASSOC)?:[];$r['me']['user_id']=$u;$r['me']['github']=ah_github_status($db,$u);
  $b=ah_bearer();if($b!==''){$st=$db->prepare('SELECT provider,display_name FROM native_sessions WHERE token_hash=?');$st->execute([hash('sha256',$b)]);$ns=$st->fetch(PDO::FETCH_ASSOC);if($ns){$r['me']['provider']=$ns['provider'];$r['me']['name']=$ns['display_name'];}}
  foreach(['agents','projects','media'] as $t){$st=$db->prepare("SELECT id,name,detail,visibility FROM $t WHERE user_id=? ORDER BY id ASC");$st->execute([$u]);$r[$t]=$st->fetchAll(PDO::FETCH_ASSOC);}
@@ -348,12 +348,12 @@ if($action==='delete_records'){
  // only itself. exists_public>0 means a Public record with that name is
  // still owned by an unlinked identity: client keeps the tombstone and
  // retries after linking (e.g. GitHub reconnect merges the legacy row).
- $u=uid();ah_cleanup_bug_copies($db);$results=[];
+ $u=uid();if(!ah_rate_ok_user($db,'delete_records',60,$u))out(['error'=>'too many requests'],429);ah_cleanup_bug_copies($db);$results=[];
  foreach(($in['items']??[]) as $it){
   $t=$it['table']??'';$name=trim($it['name']??'');$rid=(int)($it['id']??0);
   if(!in_array($t,['agents','spaces','projects','media'],true)||$name==='')continue;
   $vis=$it['visibility']??null;$copy=$it['copy']??null;
-  if($rid>0){$st=$db->prepare("SELECT id,detail,visibility FROM $t WHERE user_id=? AND id=?");$st->execute([$u,$rid]);}
+  if($rid>0){$st=$db->prepare("SELECT id,name,detail,visibility FROM $t WHERE user_id=? AND id=? AND name=?");$st->execute([$u,$rid,$name]);}
   else{$st=$db->prepare("SELECT id,detail,visibility FROM $t WHERE user_id=? AND name=?");$st->execute([$u,$name]);}
   $deleted=0;$rows=$st->fetchAll(PDO::FETCH_ASSOC);
   $match=[];
@@ -363,7 +363,7 @@ if($action==='delete_records'){
    if($copy!==null&&(bool)$copy!==$isCopy)continue;
    $match[]=$row;
   }
-  if(count($match)>1){$results[]=['table'=>$t,'name'=>$name,'deleted'=>0,'exists_public'=>0,'ambiguous'=>1];continue;}
+  if(count($match)>1){$results[]=['table'=>$t,'name'=>$name,'id'=>$rid,'deleted'=>0,'exists_public'=>0,'ambiguous'=>1];continue;}
   foreach($rows as $row){
    if($vis!==null&&$vis!==''&&$row['visibility']!==$vis)continue;
    $isCopy=strpos($row['detail']??'','From Discover')!==false;
@@ -373,11 +373,11 @@ if($action==='delete_records'){
    if($t==='media')unlinkMediaFile($row['detail']??'',$u);
   }
   $existsPublic=0;
-  if($copy!==true&&($t==='projects'||$t==='media')){
+  if($rid<=0&&$copy!==true&&($t==='projects'||$t==='media')){
    $st=$db->prepare("SELECT COUNT(*) FROM $t WHERE name=? AND visibility='Public' AND user_id<>?");
    $st->execute([$name,$u]);$existsPublic=(int)$st->fetchColumn();
   }
-  $results[]=['table'=>$t,'name'=>$name,'deleted'=>$deleted,'exists_public'=>$existsPublic];
+  $results[]=['table'=>$t,'name'=>$name,'id'=>$rid,'deleted'=>$deleted,'exists_public'=>$existsPublic];
  }
  out(['ok'=>true,'results'=>$results]);
 }
@@ -386,6 +386,8 @@ if($action==='messages'){
  try{$db->exec("ALTER TABLE messages ADD COLUMN client_msg_id VARCHAR(64) DEFAULT ''");}catch(Exception $e){}
  try{$db->exec("ALTER TABLE messages ADD UNIQUE INDEX uniq_client_msg(user_id,space_id,client_msg_id)");}catch(Exception $e){}
  $sid=(int)($_GET['space_id']??($in['space_id']??0));$u=uid();
+ // v1.7.8 per-account: chat poll is 12/min/space, send is human pace.
+ if(!ah_rate_ok_user($db,$_SERVER['REQUEST_METHOD']==='POST'?'msg_send':'msg_poll',$_SERVER['REQUEST_METHOD']==='POST'?60:240,$u))out(['error'=>'too many requests'],429);
  if(!ah_space_access($db,$sid,$u))out(['error'=>'space'],404);
  if($_SERVER['REQUEST_METHOD']==='GET'){
   // v1.7.3 (Joe): chat id = client email, never GitHub username/name.
@@ -436,7 +438,9 @@ if($action==='messages'){
  }
 }
 if($action==='join_space'||$action==='leave_space'){
- $u=uid();ah_space_members_table($db);$id=(int)($in['id']??0);
+ $u=uid();
+ if($action==='join_space'&&!ah_rate_ok_user($db,'join_space',30,$u))out(['error'=>'too many requests'],429);
+ ah_space_members_table($db);$id=(int)($in['id']??0);
  $st=$db->prepare('SELECT id,user_id,name,detail,visibility FROM spaces WHERE id=?');$st->execute([$id]);
  $sp=$st->fetch(PDO::FETCH_ASSOC);if(!$sp)out(['error'=>'not found'],404);
  if($action==='leave_space'){
@@ -521,36 +525,38 @@ if($action==='file'){
 }
 
 if($action==='use_project'||$action==='download_media'){
+ $u=uid();if(!ah_rate_ok_user($db,$action,60,$u))out(['error'=>'too many requests'],429);
  $t=$action==='use_project'?'projects':'media';$id=(int)($in['id']??0);
  $st=$db->prepare("SELECT $t.*,COALESCE(users.email,'') owner FROM $t LEFT JOIN users ON users.id=$t.user_id WHERE $t.id=? AND LOWER(TRIM(COALESCE($t.visibility,'')))='public'");$st->execute([$id]);$x=$st->fetch(PDO::FETCH_ASSOC);if(!$x)out(['error'=>'not found'],404);
  $detail=trim(($x['detail']??'').'|From Discover by @'.explode('@',$x['owner'])[0]); // v1.6.1 extra field, never corrupt agents tail
  if($t==='media'){
   if(mediaFileOk($x['detail'])!==1||mediaOwnerUid($x['detail'])!==(int)$x['user_id'])out(['error'=>'file not available'],404);
   $rel=mediaStoragePath($x['detail']??'');
-  if($rel!==''){$src=__DIR__.'/'.$rel;$dir=__DIR__.'/storage/'.uid();if(!is_dir($dir))mkdir($dir,0755,true);$name=preg_replace('/[^A-Za-z0-9._-]/','_',basename($x['name']));copy($src,$dir.'/'.$name);$detail='storage/'.uid().'/'.$name.'|From Discover by @'.explode('@',$x['owner'])[0];}
+  if($rel!==''){$src=__DIR__.'/'.$rel;$dir=__DIR__.'/storage/'.$u;if(!is_dir($dir))mkdir($dir,0755,true);$name=preg_replace('/[^A-Za-z0-9._-]/','_',basename($x['name']));copy($src,$dir.'/'.$name);$detail='storage/'.$u.'/'.$name.'|From Discover by @'.explode('@',$x['owner'])[0];}
  }
- $st=$db->prepare("INSERT INTO $t(user_id,name,detail,visibility) VALUES(?,?,?,'Private')");$st->execute([uid(),$x['name'],$detail]);out(['ok'=>true,'id'=>$db->lastInsertId(),'name'=>$x['name'],'detail'=>$detail]);
+ $st=$db->prepare("INSERT INTO $t(user_id,name,detail,visibility) VALUES(?,?,?,'Private')");$st->execute([$u,$x['name'],$detail]);out(['ok'=>true,'id'=>$db->lastInsertId(),'name'=>$x['name'],'detail'=>$detail]);
 }
 
 if($action==='upload'){
  if(!ah_rate_ok($db,'upload',120))out(['error'=>'too many requests'],429);
- // v1.5.7: real binary upload from native Add Media. v1.5.8: honest
- // error codes (the app toast shows them) instead of one generic fail.
- $u=uid();
+ $u=uid();if(!ah_rate_ok_user($db,'upload',60,$u))out(['error'=>'too many requests'],429);
+ // v1.7.8: generic upload errors. Server limits, detected mime,
+ // hints and storage paths are recon data; the client only needs
+ // success/failure + its own known limits (20MB, quota).
  if(empty($_FILES['file'])){
   // post_max_size exceeded: PHP drops $_POST and $_FILES entirely.
   if((int)($_SERVER['CONTENT_LENGTH']??0)>0)
-   out(['error'=>'file too large for server post_max_size='.ini_get('post_max_size')],413);
-  out(['error'=>'no file received'],422);
+   out(['error'=>'upload failed'],413);
+  out(['error'=>'upload failed'],422);
  }
  $ferr=(int)($_FILES['file']['error']??UPLOAD_ERR_NO_FILE);
  if($ferr!==UPLOAD_ERR_OK){
   if($ferr===UPLOAD_ERR_INI_SIZE||$ferr===UPLOAD_ERR_FORM_SIZE)
-   out(['error'=>'file too large for server upload_max_filesize='.ini_get('upload_max_filesize')],413);
-  out(['error'=>'upload error '.$ferr],422);
+   out(['error'=>'upload failed'],413);
+  out(['error'=>'upload failed'],422);
  }
  $tmp=$_FILES['file']['tmp_name'];$size=(int)($_FILES['file']['size']??0);
- if(!is_uploaded_file($tmp)||$size<=0)out(['error'=>'file upload failed'],422);
+ if(!is_uploaded_file($tmp)||$size<=0)out(['error'=>'upload failed'],422);
  if($size>20*1024*1024)out(['error'=>'max 20MB'],422);
  $hint=$_POST['mime_hint']??($_FILES['file']['type']??'');
  $mime=ah_detect_mime($tmp,$hint,$_FILES['file']['name']??($_POST['name']??''));
@@ -560,17 +566,30 @@ if($action==='upload'){
   'audio/mpeg'=>'mp3','audio/wav'=>'wav','audio/mp4'=>'m4a',
   'audio/ogg'=>'ogg','application/pdf'=>'pdf','text/plain'=>'txt','application/zip'=>'zip'];
  if(!isset($allowed[$mime]))
-  out(['error'=>'file type not allowed: '.($mime!==''?$mime:'unknown')
-      .' (hint '.(ah_norm_mime($hint)!==''?ah_norm_mime($hint):'none').')'],422);
+  out(['error'=>'file type not allowed'],422);
  $ext=$allowed[$mime];
  $display=preg_replace('/[\|\r\n]/',' ',trim($_POST['name']??''));
  if($display==='')$display=basename($_FILES['file']['name']??('media.'.$ext));
  $display=basename($display);
  if(strtolower(pathinfo($display,PATHINFO_EXTENSION))!==$ext)
   $display=pathinfo($display,PATHINFO_FILENAME).'.'.$ext;
+ // v1.7.7-public quota: 200MB + 500 files per user, zip-bomb cap.
+ if($mime==='application/zip'&&class_exists('ZipArchive')){
+  $za=new ZipArchive();
+  if($za->open($tmp)===true){
+   $tot=0;for($i=0;$i<$za->numFiles;$i++){$s=$za->statIndex($i);$tot+=(int)($s['size']??0);}
+   $n=$za->numFiles;$za->close();
+   if($n>1000||$tot>100*1024*1024)out(['error'=>'upload failed'],422);
+  }else out(['error'=>'upload failed'],422);
+ }
  $dir=__DIR__.'/storage/'.$u;
- if(!is_dir($dir)&&!mkdir($dir,0755,true))out(['error'=>'storage dir cannot be created'],500);
- if(!is_writable($dir))out(['error'=>'storage dir not writable'],500);
+ if(is_dir($dir)){
+  $used=0;$cnt=0;
+  foreach(glob($dir.'/*')?:[] as $f){if(is_file($f)){$used+=filesize($f);$cnt++;}}
+  if($cnt>=500||$used+$size>200*1024*1024)out(['error'=>'storage quota exceeded (200MB)'],413);
+ }
+ if(!is_dir($dir)&&!mkdir($dir,0755,true))out(['error'=>'upload failed'],500);
+ if(!is_writable($dir))out(['error'=>'upload failed'],500);
  // Uploaded files are data, never code. NOTE: php_admin_flag in
  // .htaccess 500s under PHP-FPM; FilesMatch deny is safe everywhere.
  $ht=__DIR__.'/storage/.htaccess';
@@ -580,22 +599,59 @@ if($action==='upload'){
  if(!is_file($ht)||trim((string)file_get_contents($ht))!==trim($htBody))
   file_put_contents($ht,$htBody);
  $stored=time().'_'.bin2hex(random_bytes(4)).'_'.preg_replace('/[^A-Za-z0-9._-]/','_',$display);
- if(!move_uploaded_file($tmp,$dir.'/'.$stored))out(['error'=>'could not store file'],500);
+ if(!move_uploaded_file($tmp,$dir.'/'.$stored))out(['error'=>'upload failed'],500);
  $vis=($_POST['visibility']??'Private')==='Public'?'Public':'Private';
  $clean=function($k){return substr(preg_replace('/[\|\r\n]/',' ',trim($_POST[$k]??'')),0,500);};
  $detail='storage/'.$u.'/'.$stored.'|'.$clean('description').'|'.$clean('tags')
         .'|'.$clean('project').'|'.$clean('space');
- $st=$db->prepare('SELECT id,detail FROM media WHERE user_id=? AND name=? AND visibility=?');
- $st->execute([$u,$display,$vis]);$old=$st->fetch(PDO::FETCH_ASSOC);
- if($old){
-  $db->prepare('UPDATE media SET detail=? WHERE id=? AND user_id=?')
-     ->execute([$detail,$old['id'],$u]);
-  if(mediaStoragePath($old['detail'])!=='storage/'.$u.'/'.$stored)
-   unlinkMediaFile($old['detail'],$u);
-  out(['ok'=>true,'id'=>(int)$old['id'],'name'=>$display,'detail'=>$detail,'visibility'=>$vis]);
- }
+ // v1.7.8 key-by-ID: same-name media are separate records. The old
+ // name+visibility upsert silently replaced the earlier file.
  $st=$db->prepare('INSERT INTO media(user_id,name,detail,visibility) VALUES(?,?,?,?)');
  $st->execute([$u,$display,$detail,$vis]);
  out(['ok'=>true,'id'=>(int)$db->lastInsertId(),'name'=>$display,'detail'=>$detail,'visibility'=>$vis]);
+}
+if($action==='merge_consent'){
+ // v1.7.8: pending cross-account merges (different verified email)
+ // list/approve/reject by the target account only. Approve merges
+ // source data in (audited); reject leaves source untouched.
+ $u=uid();if(!ah_rate_ok_user($db,'merge_consent',30,$u))out(['error'=>'too many requests'],429);
+ try{$db->exec("CREATE TABLE IF NOT EXISTS merge_requests(id INT AUTO_INCREMENT PRIMARY KEY,from_user INT NOT NULL,into_user INT NOT NULL,provider VARCHAR(40) DEFAULT '',email_hash VARCHAR(64) DEFAULT '',status VARCHAR(16) DEFAULT 'pending',created INT,decided INT DEFAULT 0,INDEX(into_user,status))");}catch(Exception $e){}
+ if($_SERVER['REQUEST_METHOD']==='GET'){
+  $st=$db->prepare("SELECT id,provider,created FROM merge_requests WHERE into_user=? AND status='pending' ORDER BY id ASC");
+  $st->execute([$u]);out(['ok'=>true,'pending'=>$st->fetchAll(PDO::FETCH_ASSOC)]);
+ }
+ $id=(int)($in['id']??0);$approve=!empty($in['approve']);
+ $st=$db->prepare("SELECT id,from_user FROM merge_requests WHERE id=? AND into_user=? AND status='pending'");
+ $st->execute([$id,$u]);$r=$st->fetch(PDO::FETCH_ASSOC);
+ if(!$r)out(['error'=>'not found'],404);
+ if($approve)ah_merge_user($db,(int)$r['from_user'],$u);
+ $db->prepare('UPDATE merge_requests SET status=?,decided=? WHERE id=?')
+    ->execute([$approve?'approved':'rejected',time(),$id]);
+ ah_audit($db,$approve?'identity_merge_approved':'identity_merge_rejected','req='.$id.' into='.$u);
+ out(['ok'=>true,'status'=>$approve?'approved':'rejected']);
+}
+if($action==='unlink_identity'){
+ // v1.7.8: remove one provider link from own account (audited).
+ // Never the last identity: that would strand the account.
+ $u=uid();if(!ah_rate_ok_user($db,'unlink_identity',10,$u))out(['error'=>'too many requests'],429);
+ $prov=substr(preg_replace('/[^a-z]/','',strtolower((string)($in['provider']??''))),0,20);
+ if($prov==='')out(['error'=>'provider'],422);
+ $st=$db->prepare('SELECT COUNT(*) FROM user_identities WHERE user_id=?');$st->execute([$u]);
+ if((int)$st->fetchColumn()<=1)out(['error'=>'last identity'],409);
+ $d=$db->prepare('DELETE FROM user_identities WHERE user_id=? AND provider=?');$d->execute([$u,$prov]);
+ if($d->rowCount()>0)ah_audit($db,'identity_unlink','user='.$u.' provider='.$prov);
+ out(['ok'=>true,'unlinked'=>$d->rowCount()]);
+}
+if($action==='report'){
+ // v1.7.7-public moderation intake: auth + rate-limited, manual review.
+ if(!ah_rate_ok($db,'report',20))out(['error'=>'too many requests'],429);
+ $u=uid();
+ $t=in_array($in['table']??'',['projects','media','spaces'],true)?$in['table']:'';
+ $id=(int)($in['id']??0);$reason=substr(trim((string)($in['reason']??'')),0,500);
+ if($t===''||$id<=0)out(['error'=>'bad report'],422);
+ $db->exec("CREATE TABLE IF NOT EXISTS reports(id INT AUTO_INCREMENT PRIMARY KEY,reporter_id INT,table_name VARCHAR(20),record_id INT,reason VARCHAR(500),status VARCHAR(20) DEFAULT 'open',created INT,INDEX(status))");
+ $db->prepare('INSERT INTO reports(reporter_id,table_name,record_id,reason,created) VALUES(?,?,?,?,?)')
+    ->execute([$u,$t,$id,$reason,time()]);
+ out(['ok'=>true,'reported'=>1]);
 }
 out(['error'=>'unknown'],404);

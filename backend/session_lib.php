@@ -7,8 +7,8 @@ function ah_db($cfg){
  // v1.7.2: self-heal ran ~40 SHOW COLUMNS on EVERY request and
  // Discover timed out empty on shared hosting. Marker file gates
  // it to once per schema version; delete marker to re-run.
- $marker=__DIR__.'/storage/.schema_v174';
- if(!is_file($marker)){ah_ensure($db);@file_put_contents($marker,'174');}
+ $marker=__DIR__.'/storage/.schema_v178';
+ if(!is_file($marker)){ah_ensure($db);@file_put_contents($marker,'178');}
  return $db;
 }
 function ah_cols($db,$t){
@@ -89,6 +89,11 @@ function ah_ensure($db){
   ah_add_col($db,'oauth_log',$col,$def);
  try{$db->exec('ALTER TABLE oauth_log MODIFY err_code VARCHAR(96)');}catch(Exception $e){}
  $db->exec('CREATE TABLE IF NOT EXISTS audit_log(id INT AUTO_INCREMENT PRIMARY KEY,created INT,event VARCHAR(64),detail VARCHAR(190))');
+ foreach(['created'=>'INT','event'=>"VARCHAR(64) DEFAULT ''",'detail'=>"VARCHAR(190) DEFAULT ''"] as $col=>$def)
+  ah_add_col($db,'audit_log',$col,$def);
+ // v1.7.8: cross-account identity merge needs consent when the source
+ // account carries a different verified email (see ah_resolve_user).
+ $db->exec("CREATE TABLE IF NOT EXISTS merge_requests(id INT AUTO_INCREMENT PRIMARY KEY,from_user INT NOT NULL,into_user INT NOT NULL,provider VARCHAR(40) DEFAULT '',email_hash VARCHAR(64) DEFAULT '',status VARCHAR(16) DEFAULT 'pending',created INT,decided INT DEFAULT 0,INDEX(into_user,status))");
  // v1.7.2: content tables self-heal too (Discover query needs
  // visibility/detail/created_at; older live tables may lack them).
  foreach(['agents','spaces','projects','media'] as $t){
@@ -115,9 +120,24 @@ function ah_ensure($db){
 // Legacy GitHub rows used login@github.local because /user email was
 // private; they merge into the verified-email user on GitHub sign-in.
 function ah_norm_email($e){return strtolower(trim((string)$e));}
+function ah_audit($db,$event,$detail=''){
+ try{$db->exec('CREATE TABLE IF NOT EXISTS audit_log(id INT AUTO_INCREMENT PRIMARY KEY,created INT,event VARCHAR(64),detail VARCHAR(190))');
+  $db->prepare('INSERT INTO audit_log(created,event,detail) VALUES(?,?,?)')
+     ->execute([time(),substr((string)$event,0,64),substr((string)$detail,0,190)]);
+ }catch(Exception $e){}
+}
 function ah_merge_user($db,$from,$into){
  $from=(int)$from;$into=(int)$into;
  if($from<=0||$into<=0||$from===$into)return;
+ // v1.7.8: merge is audited and atomic where the driver allows.
+ $ownTx=false;
+ try{if(!$db->inTransaction()){$db->beginTransaction();$ownTx=true;}}catch(Exception $e){}
+ try{ah_merge_user_inner($db,$from,$into);
+  if($ownTx)$db->commit();
+ }catch(Exception $e){if($ownTx){try{$db->rollBack();}catch(Exception $x){}}throw $e;}
+ ah_audit($db,'identity_merge','from='.$from.' into='.$into);
+}
+function ah_merge_user_inner($db,$from,$into){
  // v1.7.2: identity merge must NEVER carry a GitHub connection
  // into the target account (login agent auto-connected GitHub).
  // Drop merged-away token; explicit Connect re-creates it.
@@ -167,7 +187,26 @@ function ah_resolve_user($db,$email,$provider,$sub,$legacyEmail='',$emailVerifie
  if($sub!==''&&$sub!==null){
   $st=$db->prepare('SELECT user_id FROM user_identities WHERE provider=? AND provider_sub=?');
   $st->execute([$provider,(string)$sub]);$old=$st->fetchColumn();
-  if($old&&(int)$old!==$uid)ah_merge_user($db,(int)$old,$uid);
+  if($old&&(int)$old!==$uid){
+   // v1.7.8 consent gate: auto-merge only when the source account
+   // has no different verified email (placeholder .local or same
+   // email = same proven identity). A different real email means
+   // two accounts: login proceeds into the verified-email account
+   // (no login regression), the provider identity moves with the
+   // authenticated provider account, but source DATA merges only
+   // after explicit consent (api merge_consent) and is audited.
+   $q=$db->prepare('SELECT email FROM users WHERE id=?');$q->execute([(int)$old]);
+   $oldEmail=ah_norm_email((string)$q->fetchColumn());
+   if($oldEmail===''||$oldEmail===$email||substr($oldEmail,-6)==='.local'){
+    ah_merge_user($db,(int)$old,$uid);
+   }else{
+    try{$db->exec("CREATE TABLE IF NOT EXISTS merge_requests(id INT AUTO_INCREMENT PRIMARY KEY,from_user INT NOT NULL,into_user INT NOT NULL,provider VARCHAR(40) DEFAULT '',email_hash VARCHAR(64) DEFAULT '',status VARCHAR(16) DEFAULT 'pending',created INT,decided INT DEFAULT 0,INDEX(into_user,status))");
+     $db->prepare("INSERT INTO merge_requests(from_user,into_user,provider,email_hash,status,created) VALUES(?,?,?,?,'pending',?)")
+        ->execute([(int)$old,$uid,$provider,hash('sha256',$oldEmail),time()]);
+    }catch(Exception $e){}
+    ah_audit($db,'identity_merge_pending','from='.(int)$old.' into='.$uid.' provider='.$provider);
+   }
+  }
   $db->prepare('DELETE FROM user_identities WHERE provider=? AND provider_sub=?')
      ->execute([$provider,(string)$sub]);
   $db->prepare('INSERT INTO user_identities(provider,provider_sub,user_id,email) VALUES(?,?,?,?)')
@@ -313,15 +352,26 @@ function ah_bearer(){
 }
 
 // v1.6.2 light rate limit: fixed 60s window per IP+bucket in DB.
-function ah_rate_ok($db,$bucket,$limit){
- $ip=$_SERVER['REMOTE_ADDR']??'unknown';
- $k=hash('sha256',$bucket.'|'.$ip);$win=intdiv(time(),60);
+// v1.7.8: FAIL-CLOSED. A broken rate_limits table must throttle,
+// never silently disable every limit (audit: catch returned true).
+function ah_rate_hit($db,$key,$limit){
+ $win=intdiv(time(),60);
  try{
   $db->prepare('INSERT INTO rate_limits(k,c,win) VALUES(?,1,?) ON DUPLICATE KEY UPDATE c=IF(win=VALUES(win),c+1,1),win=VALUES(win)')
-     ->execute([$k,$win]);
-  $st=$db->prepare('SELECT c FROM rate_limits WHERE k=? AND win=?');$st->execute([$k,$win]);
+     ->execute([$key,$win]);
+  $st=$db->prepare('SELECT c FROM rate_limits WHERE k=? AND win=?');$st->execute([$key,$win]);
   return (int)$st->fetchColumn()<=$limit;
- }catch(Exception $e){return true;}
+ }catch(Exception $e){return false;}
+}
+function ah_rate_ok($db,$bucket,$limit){
+ $ip=$_SERVER['REMOTE_ADDR']??'unknown';
+ return ah_rate_hit($db,hash('sha256',$bucket.'|'.$ip),$limit);
+}
+// v1.7.8 per-account limit: one abusive account cannot hide behind
+// rotating IPs, and a shared NAT IP does not throttle everyone.
+function ah_rate_ok_user($db,$bucket,$limit,$uid){
+ if((int)$uid<=0)return false;
+ return ah_rate_hit($db,hash('sha256',$bucket.'|u'.(int)$uid),$limit);
 }
 // CSRF guard for cookie-auth state changes: modern browsers send
 // Sec-Fetch-Site; reject explicit cross-site. Native Bearer unaffected.
