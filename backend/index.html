@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Agent Hub</title>
+<style>
+  body{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;background:#080912;color:#fff;
+       display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
+  .card{text-align:center;padding:32px 24px;max-width:360px}
+  .logo{width:64px;height:64px;border-radius:18px;margin:0 auto 18px;
+        background:linear-gradient(135deg,#14e0c8,#00a2e0);display:flex;
+        align-items:center;justify-content:center;font-size:30px;font-weight:800;color:#041820}
+  h1{margin:0 0 8px;font-size:26px}
+  p{margin:0 0 6px;color:#9496a6;line-height:1.5}
+  #status{color:#22c55e;font-weight:700}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="logo">A</div>
+  <h1>Agent Hub</h1>
+  <p id="status"></p>
+  <p>One workspace for your AI agents.</p>
+  <p>Open the Agent Hub app on your phone to continue.</p>
+</div>
+<script>
+  // v1.6.8: root is a safe landing only. The old web tester seeded
+  // dummy agents (Omega/dev-claude) into localStorage and rendered
+  // them as a fake Hub; that data/render is gone. Clear its leftovers.
+  try {
+    localStorage.removeItem("agents");
+    localStorage.removeItem("shortcuts");
+  } catch (e) {}
+  if (location.hash.indexOf("github-connected") >= 0) {
+    document.getElementById("status").textContent =
+      "GitHub connected. Return to the Agent Hub app.";
+  }
+</script>
+</body>
+</html>

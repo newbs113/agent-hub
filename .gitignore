@@ -1,0 +1,8 @@
+*.keystore
+*.pass
+*.env
+.env
+*.properties
+config.php
+*.apk
+*.zip

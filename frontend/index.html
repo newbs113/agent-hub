@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Agent Hub</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#07070d;--card:rgba(28,28,42,.82);--card2:rgba(38,38,56,.9);--line:rgba(255,255,255,.13);--text:#fff;--muted:#a7a7b8;--teal:#00dcd2;--teal2:#00a0dc}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:var(--text);min-height:100vh;background:
+ radial-gradient(420px 320px at 8% 4%,rgba(0,220,200,.20),transparent 65%),
+ radial-gradient(460px 380px at 96% 42%,rgba(140,80,255,.20),transparent 65%),
+ radial-gradient(420px 340px at 18% 96%,rgba(255,140,40,.16),transparent 65%),var(--bg);background-attachment:fixed}
+body.light{--bg:#f4f6fb;--card:rgba(255,255,255,.88);--card2:#fff;--line:rgba(10,10,30,.14);--text:#141422;--muted:#5c5c70}
+header{position:sticky;top:0;z-index:30;display:flex;justify-content:space-between;align-items:center;padding:14px 18px 6px;max-width:460px;margin:auto}
+.ver{color:var(--muted);opacity:.55;font-weight:600;font-size:14px}
+#theme{width:66px;height:34px;border-radius:999px;border:1px solid var(--line);background:var(--card2);color:#ffd23f;cursor:pointer;position:relative;font-size:15px;padding:0 10px;text-align:left;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+#theme .knob{position:absolute;right:3px;top:3px;width:26px;height:26px;border-radius:50%;background:#fff;color:#333;display:flex;align-items:center;justify-content:center;font-size:14px;transition:.25s}
+body.light #theme{text-align:right;color:#7a5cff}body.light #theme .knob{right:auto;left:3px}
+main{padding:6px 20px 160px;max-width:460px;margin:auto}
+h1{font-size:32px;font-weight:800;margin:10px 0 14px;letter-spacing:-.5px;text-align:center}
+h1.center{text-align:center;font-size:36px;margin-top:18px}
+.sub{color:var(--muted);margin:-6px 0 14px;font-size:13px;text-align:center}
+.label{font-size:13px;font-weight:700;letter-spacing:.4px;color:var(--muted);margin:22px 2px 6px}
+.search{position:relative;margin:10px 0 6px}
+.search svg{position:absolute;left:16px;top:50%;transform:translateY(-50%);width:19px;height:19px;color:var(--muted)}
+input,select,textarea{width:100%;padding:15px 16px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--text);margin:8px 0;font:inherit;outline:none}
+.search input{border-radius:999px;padding-left:46px;margin:0;background:#2b2b30;border-color:transparent;padding-top:14px;padding-bottom:14px}
+body.light .search input{background:#e8e8ee}
+body[data-tab=Media] .search input,body[data-tab=Project] .search input{border-radius:14px;padding-left:18px}
+body[data-tab=Media] .search svg,body[data-tab=Project] .search svg{display:none}
+body[data-tab=Discover] .search input{background:rgba(28,28,42,.7);border-color:var(--line)}
+input:focus,select:focus{border-color:var(--teal);box-shadow:0 0 0 3px rgba(0,220,210,.18)}
+::placeholder{color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:16px;margin:10px 0;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 8px 24px rgba(0,0,0,.22)}
+.card:active{transform:scale(.995)}
+.pill{float:right;background:#2e2e34;color:#e6e6ee;border:0;border-radius:999px;padding:5px 13px;font-size:12px;font-weight:700;white-space:nowrap}
+body.light .pill{background:#e4e4ec;color:#333}
+.muted{color:var(--muted)}small{color:var(--muted)}
+.primary{width:100%;padding:16px;border:0;border-radius:16px;background:linear-gradient(90deg,#14dcc8,#00a0dc);color:#fff;font:inherit;font-weight:800;cursor:pointer;box-shadow:0 10px 24px rgba(0,190,210,.35);margin-top:10px}
+.ghost{background:var(--card2);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:9px 14px;font:inherit;font-weight:700;cursor:pointer}
+a{color:var(--teal);text-decoration:none;font-weight:700}
+nav{position:fixed;bottom:0;left:0;right:0;z-index:40;display:flex;background:rgba(13,13,22,.94);border-top:1px solid var(--line);backdrop-filter:blur(12px);padding-bottom:env(safe-area-inset-bottom)}
+body.light nav{background:rgba(255,255,255,.94)}
+nav button{flex:1;background:none;border:0;color:#8d8da0;padding:7px 1px 6px;font:inherit;font-size:10px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:2px}
+nav button svg{width:22px;height:22px}
+nav button.on{color:var(--teal)}
+.add{position:fixed;right:22px;bottom:86px;z-index:41;width:56px;height:56px;border-radius:50%;border:1px solid rgba(0,0,0,.18);font-size:34px;line-height:1;color:#14141f;cursor:pointer;
+ background:radial-gradient(circle at 32% 26%,#fff 0%,#f2f2f6 42%,#c9c9d4 78%,#a9a9ba 100%);
+ box-shadow:0 14px 28px rgba(0,0,0,.5),inset 0 3px 5px rgba(255,255,255,.95),inset 0 -6px 10px rgba(0,0,0,.22)}
+.add:active{transform:translateY(2px)}
+.cat{display:flex;align-items:center;gap:11px;margin:20px 2px 4px;cursor:pointer}
+.cat .ic{width:30px;height:30px;border-radius:8px;flex:0 0 30px;display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;font-size:17px;box-shadow:0 6px 16px rgba(0,0,0,.35)}
+.cat b{font-size:17px}.cat .cnt{margin-left:auto;color:var(--muted);font-size:13px;font-weight:600}.cat .chev{color:var(--text);font-size:18px;transition:.2s;margin-left:10px}
+.cat.closed .chev{transform:rotate(-90deg)}
+.group{background:none;border:0;border-radius:0;overflow:visible}
+.agent{display:flex;align-items:center;gap:13px;padding:11px 4px 11px 20px;cursor:pointer;border-bottom:1px solid var(--line)}
+.agent:last-child{border-bottom:0}
+.ava{position:relative;width:40px;height:40px;border-radius:50%;flex:0 0 40px;display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;font-size:18px}
+.ava .dot{position:absolute;right:0;bottom:1px;width:12px;height:12px;border-radius:50%;background:#2ecc71;border:2px solid var(--bg)}
+.agent .nm{font-weight:700;font-size:15px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.agent .dur{color:var(--muted);font-weight:600;font-size:13px;margin-left:8px}
+.agent .pill{float:none}
+.empty{text-align:center;color:var(--muted);padding:44px 10px}
+.empty .big{font-size:52px;opacity:.35}
+.row{display:flex;align-items:center;gap:13px}
+.row .grow{flex:1;min-width:0}.row .chev{color:var(--muted);font-size:20px}
+.filters{display:flex;gap:8px;margin:14px 0;flex-wrap:wrap}
+.filters button{border:1px solid var(--line);background:var(--card);color:var(--muted);border-radius:999px;padding:8px 16px;font:inherit;font-weight:700;cursor:pointer}
+.filters button.on{background:linear-gradient(90deg,#14dcc8,#00a0dc);color:#fff;border-color:transparent}
+.stats{display:flex;gap:10px;margin:14px 0}
+.stat{flex:1;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 8px;text-align:center}
+.stat b{font-size:22px;display:block}.stat span{color:var(--muted);font-size:11px;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+.tile{cursor:pointer}.tile .thumb{aspect-ratio:1;border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:30px;color:rgba(255,255,255,.92);border:1px solid var(--line)}
+.tile .fn{font-size:11px;margin-top:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}
+.tiles .thumb{aspect-ratio:4/3;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:40px;color:#fff;border:1px solid var(--line)}
+.viewsel{position:fixed;left:18px;bottom:88px;z-index:41;width:132px;margin:0;border-radius:999px;padding:11px 14px;font-weight:700;box-shadow:0 10px 24px rgba(0,0,0,.4)}
+.setrow{display:flex;align-items:center;gap:14px;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:15px 16px;margin:10px 0;backdrop-filter:blur(8px)}
+.setrow .ic{width:40px;height:40px;border-radius:12px;background:var(--card2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;font-size:19px;flex:0 0 40px}
+.setrow .grow{flex:1;min-width:0}.setrow b{display:block}.setrow small{display:block;margin-top:2px}
+.free{border:1.5px solid var(--teal);color:var(--teal);border-radius:999px;padding:5px 14px;font-weight:800;font-size:13px;letter-spacing:1px}
+.chathead{display:flex;align-items:center;gap:12px;padding:8px 0 14px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.back{background:none;border:0;color:var(--text);font-size:26px;cursor:pointer;padding:4px 6px}
+.bubblewrap{margin:12px 0;max-width:82%}
+.bubblewrap.me{margin-left:auto}
+.bubble{display:inline-block;background:var(--card2);border:1px solid var(--line);border-radius:18px;padding:11px 15px;word-break:break-word}
+.bubblewrap.me .bubble{background:linear-gradient(135deg,rgba(0,220,200,.28),rgba(0,160,220,.28));border-color:rgba(0,220,210,.5)}
+.btime{font-size:10px;color:var(--muted);text-align:right;margin-top:3px}
+.composer{position:fixed;left:0;right:0;bottom:64px;z-index:39;max-width:460px;margin:auto;padding:8px 14px;display:flex;gap:9px;align-items:center}
+.composer input{margin:0;border-radius:999px;flex:1}
+.composer .send{width:50px;height:50px;flex:0 0 50px;border-radius:50%;border:0;background:linear-gradient(135deg,#14dcc8,#00a0dc);color:#fff;font-size:20px;cursor:pointer;box-shadow:0 8px 20px rgba(0,190,210,.4)}
+.composer .plus{width:46px;height:46px;flex:0 0 46px;border-radius:50%;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:24px;cursor:pointer}
+.attach{position:fixed;left:18px;bottom:128px;z-index:42;background:var(--card2);border:1px solid var(--line);border-radius:16px;padding:8px 0;min-width:150px;box-shadow:0 16px 36px rgba(0,0,0,.5)}
+.attach div{padding:11px 18px;font-weight:700;cursor:pointer}
+.usebtn{border:0;border-radius:999px;padding:8px 20px;background:linear-gradient(90deg,#14dcc8,#00a0dc);color:#fff;font:inherit;font-weight:800;cursor:pointer}
+.usebtn:disabled{opacity:.6}
+.folderic{width:44px;height:44px;border-radius:13px;display:flex;align-items:center;justify-content:center;font-size:21px;color:#fff;flex:0 0 44px}
+.crossbox{width:110px;height:110px;margin:26px auto 14px;border:2px solid var(--line);border-radius:20px;position:relative;opacity:.7}
+.crossbox:before,.crossbox:after{content:"";position:absolute;left:14px;right:14px;top:50%;height:2px;background:var(--muted);opacity:.5}
+.crossbox:before{transform:rotate(45deg)}.crossbox:after{transform:rotate(-45deg)}
+.uploadbox{border:1.5px dashed var(--line);border-radius:18px;padding:26px;text-align:center;color:var(--muted);margin:10px 0;background:var(--card)}
+.flabel{font-weight:800;font-size:13px;margin:16px 2px 2px;display:block}
+
+.spacerow{display:flex;align-items:center;gap:15px;padding:15px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+.spacerow .ava{width:54px;height:54px;flex:0 0 54px;font-size:21px}
+.spacerow .grow{flex:1;min-width:0}.spacerow b{font-size:17px}.spacerow small{display:block;margin-top:3px;font-size:13px}
+.spacerow .when{color:var(--muted);font-size:12px;text-align:right}
+.grid .thumb{aspect-ratio:.8!important;border-radius:18px!important;border:0!important}
+body[data-tab=Media] .tile .fn{display:none}
+.viewsel{border-radius:12px!important;background:#1d1d24!important;border:1px solid var(--line)!important;width:118px!important}
+.filters button{background:#23232c;color:var(--text)}
+body[data-tab=Project] .filters button.on{background:#fff;color:#111}
+body[data-tab=Discover] .filters button{background:rgba(28,28,42,.7);border-color:var(--line);padding:10px 24px}
+body[data-tab=Discover] .filters button.on{background:linear-gradient(90deg,#14dcc8,#00a0dc);color:#fff}
+.stat{background:#1b1b22;border-radius:16px;padding:16px 8px}
+.projcard{background:#1b1b22;border:1px solid var(--line);border-radius:18px;padding:16px;margin:12px 0;cursor:pointer}
+.projcard .pill{background:none;border:1px solid var(--line);color:var(--muted)}
+.pbar{height:6px;border-radius:99px;background:#33333d;margin:14px 0 10px;overflow:hidden}
+.pbar i{display:block;height:100%;border-radius:99px}
+.dhead{font-size:17px;font-weight:800;margin:22px 2px 12px}
+.disccard{border:1px solid var(--line);border-radius:16px;padding:15px;margin:10px 0;display:flex;align-items:center;gap:14px}
+.usebtn{background:#fff!important;color:#111!important;border-radius:12px!important;padding:11px 24px!important}
+.dgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.dtile{border-radius:14px;overflow:hidden;background:#17171f;border:1px solid var(--line)}
+.dtile .th{height:74px;position:relative}
+.dtile .dl{position:absolute;top:8px;right:8px;width:26px;height:26px;border-radius:50%;background:#fff;color:#111;border:0;font-weight:900;cursor:pointer}
+.dtile .fn{font-size:12px;font-weight:700;padding:8px 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.setrow{background:#1d1d27;border-radius:16px;padding:14px 16px}
+.setrow .ic{color:#fff;font-weight:800;border:0}
+.bubble{background:#23232c;border-radius:14px;padding:10px 14px}
+.composer input{background:#2b2b30;border-color:transparent}
+.composer .send{background:#fff;color:#111;box-shadow:0 8px 20px rgba(0,0,0,.4)}
+.composer .plus{background:#2b2b30;border-color:transparent}
+</style></head><body>
+<header><span class="ver">v1.0</span><button id="theme" aria-label="Toggle theme">☀<span class="knob">☾</span></button></header>
+<main id="app"></main>
+<button class="add" id="add" aria-label="Add">+</button>
+<nav id="nav"></nav>
+<script>
+const providers={Muse:"https://muse.ai",Claude:"https://claude.ai",Gemini:"https://gemini.google.com",ChatGPT:"https://chatgpt.com",Grok:"https://grok.com",DeepSeek:"https://chat.deepseek.com"};
+const catColors={Muse:"linear-gradient(135deg,#7a5cff,#00c8be)",Claude:"linear-gradient(135deg,#e07850,#c94f2e)",Gemini:"linear-gradient(135deg,#4285f4,#9b72cb)",ChatGPT:"linear-gradient(135deg,#10a37f,#0b6e54)",Grok:"linear-gradient(135deg,#444,#000)",DeepSeek:"linear-gradient(135deg,#4d6bfe,#2541c9)"};
+let agents=JSON.parse(localStorage.getItem("agents")||'[{"name":"Omega","category":"Muse","model":"Muse Spark"},{"name":"dev-claude","category":"Claude","model":"Opus 5.5"}]');
+let tab="Hub",collapsed={},mediaView="Grid",projFilter="All",discFilter="All",discData=null,mediaQ="",projQ="",discQ="",spaceQ="";
+const menus=["Hub","Space","Media","Project","Discover","Settings"];
+const app=document.getElementById("app"),nav=document.getElementById("nav"),addBtn=document.getElementById("add");
+const icons={
+Hub:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>',
+Space:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/></svg>',
+Media:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m4 18 5-5 3 3 4-4 4 4"/></svg>',
+Project:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+Discover:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></svg>',
+Settings:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>'};
+const searchSvg='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+function save(){localStorage.setItem("agents",JSON.stringify(agents))}
+function grad(seed){let h=0;for(const c of String(seed))h=(h*31+c.charCodeAt(0))%360;return `linear-gradient(135deg,hsl(${h},75%,52%),hsl(${(h+70)%360},75%,42%))`}
+function searchBox(ph,fn,val){return `<div class="search">${searchSvg}<input placeholder="${ph}" value="${esc(val||"")}" oninput="${fn}(this.value)"></div>`}
+function render(){
+ document.body.dataset.tab=tab;
+ nav.innerHTML=menus.map(m=>`<button class="${m===tab?'on':''}" onclick="tab='${m}';render()">${icons[m]}<span>${m}</span></button>`).join("");
+ addBtn.style.display=["Hub","Space","Media","Project"].includes(tab)?"block":"none";
+ if(tab==="Hub")renderHub();
+ if(tab==="Space")renderSpace();
+ if(tab==="Media")renderMedia();
+ if(tab==="Project")renderProject();
+ if(tab==="Discover")renderDiscover();
+ if(tab==="Settings")renderSettings();
+}
+function renderHub(){
+ app.innerHTML=`<h1 class="center">Agent Hub</h1>${searchBox("Search","filterAgents","")}<div class="label">YOUR AGENTS</div><div id="list">${agentList(agents)}</div>`;
+}
+function agentList(list){
+ if(!list.length)return `<div class="empty"><div class="big">⌕</div><b>No agents found</b></div>`;
+ const cats=[...new Set(list.map(a=>a.category))];
+ return cats.map(c=>{
+  const rows=list.filter(a=>a.category===c);
+  return `<div class="cat ${collapsed[c]?'closed':''}" onclick="collapsed['${esc(c)}']=!collapsed['${esc(c)}'];render()"><span class="ic" style="background:${catColors[c]||grad(c)}">${esc(c[0]||"A")}</span><b>${esc(c)}</b><span class="cnt">${rows.length} agent</span><span class="chev">⌄</span></div>`+
+  (collapsed[c]?"":`<div class="group">${rows.map(a=>`<div class="agent" title="Open ${esc(a.name)} panel" onclick="openAgent('${esc(a.category)}')"><span class="ava" style="background:${grad(a.name)}">${esc((a.name||"A")[0].toUpperCase())}<span class="dot"></span></span><span class="nm">${esc(a.name)}${a.dur?`<span class="dur">${esc(a.dur)}</span>`:""}</span><span class="pill">${esc(a.model||"Default")}</span></div>`).join("")}</div>`);
+ }).join("");
+}
+function filterAgents(q){
+ const list=agents.filter(a=>(a.name+a.category).toLowerCase().includes(q.toLowerCase()));
+ document.getElementById("list").innerHTML=(q?`<div class="label">${list.length} RESULT${list.length===1?"":"S"}</div>`:"")+agentList(list);
+}
+function openAgent(category){window.open(providers[category]||"about:blank","_blank")}
+function renderSpace(){
+ const spaces=(window.db_spaces||[]).filter(x=>x.name.toLowerCase().includes(spaceQ.toLowerCase()));
+ app.innerHTML=`<h1>Space</h1>${searchBox("Search spaces","spaceSearch",spaceQ)}<div class="label">YOUR SPACES</div>`+
+ (spaces.map(x=>`<div class="spacerow" onclick="openSpace(${x.id},'${esc(x.name).replace(/'/g,"")}')"><span class="ava" style="background:${grad(x.name)}">${esc(x.name[0].toUpperCase())}</span><span class="grow"><b>${esc(x.name)}</b><br><small>${esc(x.detail||"Omega, Alpha, Beta, Gamma")}</small></span><span class="when"></span></div>`).join("")||
+ `<div class="spacerow"><span class="ava" style="background:${grad("Main Space")}">M</span><span class="grow"><b>Main Space</b><br><small>Omega, Alpha, Beta, Gamma</small></span><span class="when"></span></div>`);
+}
+function spaceSearch(q){spaceQ=q;const pos=app.querySelector(".search input");renderSpace();const n=app.querySelector(".search input");n.focus();n.setSelectionRange(n.value.length,n.value.length)}
+function mediaIcon(name){const n=name.toLowerCase();if(/\.(mp3|wav|ogg|m4a)$/.test(n))return "♫";if(/\.(mp4|mov|webm)$/.test(n))return "▶";if(/\.(png|jpg|jpeg|gif|webp|svg)$/.test(n))return "🖼";return "▤"}
+function renderMedia(){
+ const items=(window.db_media||[]).filter(x=>x.name.toLowerCase().includes(mediaQ.toLowerCase()));
+ let body="";
+ if(!items.length)body=`<div class="empty"><div class="big">🖼</div><b>No media yet</b><p>Tap + to add your first media.</p></div>`;
+ else if(mediaView==="Grid")body=`<div class="grid">${items.map(x=>`<div class="tile"><div class="thumb" style="background:${grad(x.name)}">${mediaIcon(x.name)}</div><div class="fn">${esc(x.name)}</div></div>`).join("")}</div>`;
+ else if(mediaView==="Tiles")body=`<div class="tiles">${items.map(x=>`<div class="tile"><div class="thumb" style="background:${grad(x.name)}">${mediaIcon(x.name)}</div><div class="fn"><b>${esc(x.name)}</b> <span class="pill">${esc(x.visibility)}</span></div></div>`).join("")}</div>`;
+ else body=items.map(x=>`<div class="card row"><span class="folderic" style="background:${grad(x.name)}">${mediaIcon(x.name)}</span><span class="grow"><b>${esc(x.name)}</b><br><small>${esc(x.visibility)}</small></span></div>`).join("");
+ app.innerHTML=`<h1>Media</h1>${searchBox("Search media","mediaSearch",mediaQ)}${body}
+ <select class="viewsel" onchange="mediaView=this.value;renderMedia()">${["Grid","Tiles","List"].map(v=>`<option ${v===mediaView?"selected":""}>${v}</option>`).join("")}</select>`;
+}
+function mediaSearch(q){mediaQ=q;renderMedia();const n=app.querySelector(".search input");n.focus();n.setSelectionRange(n.value.length,n.value.length)}
+function projStatus(x){const d=(x.detail||"").toLowerCase();if(d.includes("archived"))return "Archived";if(d.includes("draft"))return "Draft";return "Active"}
+function renderProject(){
+ const all=window.db_projects||[];
+ const items=all.filter(x=>(projFilter==="All"||projStatus(x)===projFilter)&&x.name.toLowerCase().includes(projQ.toLowerCase()));
+ let body;
+ if(projFilter==="Archived"&&!items.length)body=`<div class="empty"><div class="crossbox"></div><b>No archived projects</b><p>Archived projects will show here.</p></div>`;
+ else if(!items.length&&all.length)body=`<div class="empty"><b>No projects found</b></div>`;
+ else if(!all.length)body=`<div class="card row"><span class="folderic" style="background:${grad("Agent Hub")}">📁</span><span class="grow"><b>Agent Hub</b><br><small>Active</small></span><span class="pill">Private</span></div>`;
+ else body=items.map(x=>{let h=0;for(const ch of x.name)h=(h*31+ch.charCodeAt(0))%80;const pc=15+h;return `<div class="projcard" onclick="openProject('${esc(x.name).replace(/'/g,"")}','${esc(x.visibility)}','${esc(x.detail||"").replace(/'/g,"")}')"><div class="row"><span class="folderic" style="background:${grad(x.name)}">${esc(x.name[0].toUpperCase())}</span><span class="grow"><b>${esc(x.name)}</b><br><small>${esc(projStatus(x))}${x.detail?" · "+esc(x.detail):""}</small></span><span class="pill">${esc(x.visibility)}</span></div><div class="pbar"><i style="width:${pc}%;background:${grad(x.name)}"></i></div></div>`}).join("");
+ app.innerHTML=`<h1>Project</h1>${searchBox("Search projects","projSearch",projQ)}
+ <div class="stats"><div class="stat"><b>${all.length}</b><span>Projects</span></div><div class="stat"><b>${agents.length}</b><span>Agents</span></div><div class="stat"><b>${all.length?Math.round(all.filter(x=>x.visibility==="Public").length/all.length*100):0}%</b><span>Public</span></div></div>
+ <div class="filters">${["All","Active","Draft","Archived"].map(f=>`<button class="${f===projFilter?'on':''}" onclick="projFilter='${f}';renderProject()">${f}</button>`).join("")}</div>${body}`;
+}
+function projSearch(q){projQ=q;renderProject();const n=app.querySelector(".search input");n.focus();n.setSelectionRange(n.value.length,n.value.length)}
+function openProject(name,vis,detail){
+ addBtn.style.display="none";
+ app.innerHTML=`<button class="back" onclick="render()">‹</button><h1>${esc(name)}</h1>
+ <div class="card row"><span class="folderic" style="background:${grad(name)}">📁</span><span class="grow"><b>${esc(name)}</b><br><small>${esc(detail||"Active")}</small></span><span class="pill">${esc(vis)}</span></div>
+ <div class="label">AGENTS</div>${agents.map(a=>`<div class="card row"><span class="ava" style="background:${grad(a.name)}">${esc((a.name||"A")[0].toUpperCase())}<span class="dot"></span></span><span class="grow"><b>${esc(a.name)}</b><br><small>${esc(a.category)}</small></span><span class="pill">${esc(a.model||"Default")}</span></div>`).join("")}
+ <div class="label">SPACES</div>${(window.db_spaces||[]).map(x=>`<div class="card">${esc(x.name)}</div>`).join("")||'<div class="card muted">No spaces yet</div>'}
+ <div class="label">MEDIA</div>${(window.db_media||[]).slice(0,6).map(x=>`<div class="card">${esc(x.name)} <span class="pill">${esc(x.visibility)}</span></div>`).join("")||'<div class="card muted">No media yet</div>'}`;
+}
+function renderDiscover(){
+ app.innerHTML=`<h1 class="center">Discover</h1><p class="sub">Public projects &amp; media from other clients</p>${searchBox("Search public projects & media","discSearch",discQ)}
+ <div class="filters">${["All","Projects","Media"].map(f=>`<button class="${f===discFilter?'on':''}" onclick="discFilter='${f}';renderDiscover()">${f}</button>`).join("")}</div>
+ <div id="disc">${discData?discHtml():"Loading..."}</div>`;
+ if(!discData)fetch('api.php?action=discover').then(r=>r.json()).then(d=>{discData=d;const el=document.getElementById('disc');if(el)el.innerHTML=discHtml();}).catch(()=>{const el=document.getElementById('disc');if(el)el.innerHTML='<div class="card">Discover unavailable</div>';});
+}
+function discHtml(){
+ const q=discQ.toLowerCase();
+ const projs=(discData.projects||[]).filter(x=>x.name.toLowerCase().includes(q));
+ const meds=(discData.media||[]).filter(x=>x.name.toLowerCase().includes(q));
+ let h="";
+ if(discFilter!=="Media")h+=`<div class="dhead">≡ Trending projects</div>`+(projs.map(x=>`<div class="disccard" style="background:linear-gradient(90deg,rgba(0,120,130,.35),rgba(28,28,42,.85))"><span class="folderic" style="background:${grad(x.name)}">${esc(x.name[0].toUpperCase())}</span><span class="grow" style="flex:1"><b>${esc(x.name)}</b><br><small>by @${esc(x.owner.split('@')[0])} · Public</small></span><button class="usebtn" onclick="useDiscover('use_project',${x.id},this)">Use</button></div>`).join("")||'<div class="card muted">No public projects yet</div>');
+ if(discFilter!=="Projects")h+=`<div class="dhead">≡ Fresh public media</div>`+(meds.length?`<div class="dgrid">${meds.map(x=>`<div class="dtile"><div class="th" style="background:${grad(x.name)}"><button class="dl" title="Download" onclick="useDiscover('download_media',${x.id},this)">↓</button></div><div class="fn">${esc(x.name)}</div></div>`).join("")}</div>`:'<div class="card muted">No public media yet</div>');
+ return h;
+}
+function discSearch(q){discQ=q;const el=document.getElementById('disc');if(el&&discData)el.innerHTML=discHtml()}
+function useDiscover(action,id,btn){btn.disabled=true;fetch("api.php?action="+action,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})}).then(r=>r.json()).then(d=>{btn.textContent=d.ok?"Saved ✓":"Failed";discData=null;loadDb();}).catch(()=>btn.textContent="Failed");}
+function renderSettings(){
+ const email=(window.db_me&&window.db_me.email)||"client@email.com";
+ const rows=[["A","#3b82f6","Accounts","Logged-in agents"],["A","#f5a623","Appearance","Light / dark mode"],["N","#f04b5e","Notifications","Agent notifications"],["S","#2fbf71","Storage","Media & project files"],["A","#8b5cf6","About","Agent Hub v1.0"]];
+ app.innerHTML=`<h1 class="center">Settings</h1>
+ <div class="setrow"><span class="ava" style="background:${grad(email)}">${esc(email[0].toUpperCase())}</span><span class="grow"><b>${esc(email)}</b></span><span class="free">FREE</span></div>
+ <div class="setrow" id="githubCard"><span class="ic" style="background:#3a3a42">G</span><span class="grow"><b>GitHub</b><small>Checking...</small></span><span class="chev">›</span></div>
+ ${rows.map(r=>`<div class="setrow"><span class="ic" style="background:${r[1]}">${r[0]}</span><span class="grow"><b>${r[2]}</b><small>${r[3]}</small></span><span class="chev">›</span></div>`).join("")}
+ <a href="agenthub-terms.pdf" target="_blank"><div class="setrow"><span class="ic">📄</span><span class="grow"><b>Terms</b><small>Terms of Service</small></span><span class="chev">›</span></div></a>
+ <a href="agenthub-privacy.pdf" target="_blank"><div class="setrow"><span class="ic">🔒</span><span class="grow"><b>Privacy</b><small>Privacy Policy</small></span><span class="chev">›</span></div></a>`;
+ fetch('github.php?action=me').then(r=>r.json()).then(g=>{const c=document.getElementById('githubCard');if(!c)return;
+ c.innerHTML=g.connected?`<span class="ic"><img src="${esc(g.avatar_url)}" width="36" height="36" style="border-radius:50%"></span><span class="grow"><b>GitHub</b><small>${esc(g.login)} · <span style="color:#2ecc71">Connected</span></small></span><button class="ghost" onclick="fetch('github.php?action=disconnect').then(()=>location.reload())">Disconnect</button>`
+ :`<span class="ic" style="background:#3a3a42">G</span><span class="grow"><b>GitHub</b><small>Not connected · Connect repo &amp; push</small></span><button class="usebtn" onclick="location.href='github.php'">Connect</button>`;}).catch(()=>{});
+}
+addBtn.onclick=()=>{
+ addBtn.style.display="none";
+ if(tab==="Media"){app.innerHTML=`<button class="back" onclick="render()">‹</button><h1>Add Media</h1>
+  <div class="uploadbox">🖼<br><b>Tap to upload</b><br><small>Image, video, audio, file</small></div>
+  <input id="addFile" type="file">
+  <span class="flabel">Visibility</span><select id="addVis"><option>Private</option><option>Public</option></select>
+  <span class="flabel">Description</span><input placeholder="What is this media about?">
+  <button class="primary" onclick="uploadMedia()">Save</button>`;return}
+ if(tab!=="Hub"){let table={Space:"spaces",Project:"projects"}[tab];
+  app.innerHTML=`<button class="back" onclick="render()">‹</button><h1>${tab==="Space"?"Create Space":"Create Project"}</h1>
+  <span class="flabel">${tab} name</span><input id="addName" placeholder="${tab==="Space"?"e.g. Main Space":"e.g. Agent Hub"}">
+  ${tab==="Space"?'<span class="flabel">Description</span><input placeholder="What is this space about?">':""}
+  <span class="flabel">Visibility</span><select id="addVis"><option>Private</option><option>Public</option></select>
+  <button class="primary" onclick="saveDb('${table}')">${tab==="Space"?"Create":"Save"}</button>`;return}
+ app.innerHTML=`<button class="back" onclick="render()">‹</button><h1>Add Account</h1>
+ <span class="flabel">Email</span><input id="email" type="email" placeholder="Email">
+ <span class="flabel">Agent name</span><input id="agentName" placeholder="Agent name">
+ <span class="flabel">Choose agent</span><select id="cat">${Object.keys(providers).map(p=>`<option>${p}</option>`).join("")}</select>
+ <button class="primary" onclick="signIn()">Sign In</button>`;
+};
+async function openSpace(id,name){
+ window.currentSpace=id;addBtn.style.display="none";
+ let r=await fetch('api.php?action=messages&space_id='+id);let d=r.ok?await r.json():[];
+ app.innerHTML=`<div class="chathead"><button class="back" onclick="render()">‹</button><span class="ava" style="background:${grad(name)}">${esc(name[0].toUpperCase())}</span><span class="grow" style="flex:1"><b style="font-size:19px">${esc(name)}</b><br><small>Omega, Alpha, Beta, Gamma</small></span></div>
+ <div id="chat" style="padding-bottom:70px">${d.map(m=>`<div class="bubblewrap me"><span class="bubble">${esc(m.body)}</span>${m.created_at?`<div class="btime">${esc(String(m.created_at).slice(11,16))}</div>`:""}</div>`).join("")||'<p class="muted">No messages yet</p>'}</div>
+ <div id="attachBox"></div>
+ <div class="composer"><button class="plus" onclick="toggleAttach()">+</button><input id="msg" placeholder="Enter your text" onkeydown="if(event.key==='Enter')sendMsg()"><button class="send" onclick="sendMsg()" aria-label="Send">↵</button></div>`;
+ window.scrollTo(0,document.body.scrollHeight);
+}
+function toggleAttach(){const b=document.getElementById('attachBox');b.innerHTML=b.innerHTML?"":`<div class="attach">${["File","Media","Location","Contact","Camera"].map(x=>`<div>${x}</div>`).join("")}</div>`}
+async function sendMsg(){let body=document.getElementById('msg').value.trim();if(!body)return;await fetch('api.php?action=messages',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({space_id:window.currentSpace,body})});openSpace(window.currentSpace,document.querySelector('.chathead b').textContent);}
+async function uploadMedia(){let f=document.getElementById('addFile').files[0];if(!f)return;let vis=document.getElementById('addVis').value;app.innerHTML='<h1>Media</h1><div class="card">Uploading...</div>';let fd=new FormData();fd.append('file',f);fd.append('visibility',vis);try{let r=await fetch('api.php?action=upload',{method:'POST',body:fd});let t=await r.text();app.innerHTML='<h1>Media</h1><div class="card">'+(r.ok?'Upload saved':'Upload failed '+r.status+' '+esc(t))+'</div>';if(r.ok)setTimeout(loadDb,1000);}catch(e){app.innerHTML='<h1>Media</h1><div class="card">Upload error '+esc(e)+'</div>';}}
+function saveDb(table){let name=document.getElementById("addName").value.trim();if(!name)return;fetch("api.php?action="+table,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name,detail:"",visibility:document.getElementById("addVis").value})}).then(r=>{if(!r.ok)app.innerHTML='<div class="card">Connect GitHub in Settings first</div>';else loadDb();});}
+function signIn(){
+ const cat=document.getElementById("cat").value;
+ if(cat==="Gemini"){location.href="google.php";return;}if(cat==="Claude"){location.href="claude.php";return;}window.open(providers[cat],"_blank");
+ let nm=(document.getElementById("agentName").value.trim()||cat.toLowerCase()+"-agent");let sc=JSON.parse(localStorage.getItem("shortcuts")||"[]");if(!sc.some(a=>a.name===nm&&a.category===cat))sc.push({name:nm,category:cat,model:"Default"});localStorage.setItem("shortcuts",JSON.stringify(sc));agents.push({name:nm,category:cat,model:"Default"});save();fetch("api.php?action=agents",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:nm,detail:cat+"|Default",visibility:"Private"})}).then(()=>loadDb());tab="Hub";render();
+}
+if(localStorage.getItem("theme")==="light")document.body.classList.add("light");
+document.getElementById("theme").onclick=()=>{document.body.classList.toggle("light");localStorage.setItem("theme",document.body.classList.contains("light")?"light":"dark")};
+async function loadDb(){try{let r=await fetch('api.php?action=agents');if(r.ok){let d=await r.json();let db=d.map(x=>({name:x.name,category:(x.detail||'Agent').split('|')[0],model:(x.detail||'').split('|')[1]||''}));let sc=JSON.parse(localStorage.getItem('shortcuts')||'[]');agents=[...db,...sc.filter(a=>!db.some(b=>b.name===a.name&&b.category===a.category))];if(!agents.length)agents=sc;}
+for(let t of ['spaces','projects','media']){let rr=await fetch('api.php?action='+t);if(rr.ok)window['db_'+t]=await rr.json();}
+let m=await fetch('api.php?action=me');if(m.ok)window.db_me=await m.json();}catch(e){} render();}
+render();loadDb();
+</script></body></html>

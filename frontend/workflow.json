@@ -1,0 +1,17 @@
+{
+  "name": "Agent Hub Starter Workflow",
+  "version": "1.0",
+  "description": "Plan, build, QC, and ship a project with multiple AI agents.",
+  "steps": [
+    {"id": "plan", "name": "Plan", "agent_role": "Coordinator", "input": "Project goal", "output": "Task list"},
+    {"id": "build", "name": "Build", "agent_role": "Builder", "input": "Task list", "output": "Draft result"},
+    {"id": "qc", "name": "QC", "agent_role": "Reviewer", "input": "Draft result", "output": "Approved result or revision notes"},
+    {"id": "ship", "name": "Ship", "agent_role": "Coordinator", "input": "Approved result", "output": "Published project or GitHub push"}
+  ],
+  "rules": [
+    "Only connect accounts you own or are authorized to use.",
+    "Private projects and media never appear in Discover.",
+    "Public content must not contain passwords, tokens, or personal data.",
+    "Ask the user before publishing, deleting, or pushing to GitHub."
+  ]
+}
