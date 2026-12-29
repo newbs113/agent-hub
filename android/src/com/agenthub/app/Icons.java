@@ -142,7 +142,7 @@ public final class Icons {
         };
     }
 
-    /** Authentic provider logo Drawable matching Hub v52 & Add Account v14: Claude, Gemini, Muse, ChatGPT, Grok, DeepSeek. */
+    /** Authentic provider logo Drawable matching Hub v52 & Add Account v14: Muse, Gemini, Claude. */
     public static Drawable providerLogo(final Context ctx, final String provider, final int sizeDp) {
         final int sz = Math.round(dp(ctx, sizeDp));
         return new BaseDrawable(sz, sz) {
@@ -191,22 +191,8 @@ public final class Icons {
                     m.cubicTo(w * 0.45f, h * 0.32f, w * 0.56f, h * 0.32f, w * 0.59f, h * 0.64f);
                     m.cubicTo(w * 0.64f, h * 0.35f, w * 0.75f, h * 0.35f, w * 0.79f, h * 0.62f);
                     c.drawPath(m, mp);
-                } else if ("ChatGPT".equals(provider)) {
-                    c.drawRoundRect(rf, rad, rad, fillPaint(0xFF1B1C24));
-                    c.drawRoundRect(rf, rad, rad, strokePaint(0xFF343646, dp(ctx, 0.9f)));
-                    Paint op = strokePaint(0xFFFFFFFF, dp(ctx, Math.max(1.1f, sizeDp * 0.048f)));
-                    float cx = w * 0.5f, cy = h * 0.5f;
-                    float loopR = w * 0.16f;
-                    float off = w * 0.10f;
-                    for (int i = 0; i < 6; i++) {
-                        c.save();
-                        c.rotate(i * 60f, cx, cy);
-                        RectF loop = new RectF(cx - loopR * 0.72f, cy - off - loopR, cx + loopR * 0.72f, cy - off + loopR * 0.75f);
-                        c.drawRoundRect(loop, loopR, loopR, op);
-                        c.restore();
-                    }
                 } else {
-                    // Grok ("G") & DeepSeek ("D") circular dark badges matching Add Account v14
+                    // Generic circular badge (e.g. GitHub)
                     c.drawOval(rf, fillPaint(0xFF42434E));
                     Paint tp = fillPaint(0xFFFFFFFF);
                     tp.setTextAlign(Paint.Align.CENTER);

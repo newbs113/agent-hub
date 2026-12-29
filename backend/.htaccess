@@ -1,17 +1,20 @@
-# Agent Hub public hardening v1.7.7
-Options -Indexes -ExecCGI
-DirectoryIndex index.html
-<FilesMatch "(^config\.php$|\.zip$|\.sql$|\.log$|\.pass$|\.keystore$|^\.env)">
-  Require all denied
-</FilesMatch>
-RewriteEngine On
-RewriteRule ^storage/ - [F,L]
-RewriteCond %{HTTPS} off
-RewriteCond %{HTTP:X-Forwarded-Proto} !https
-RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+# Agent Hub v2.1.1 Brief15 addendum + CSP fix (Joe: "Qwen fix CSP
+# live bro"). CSP must NOT be set globally here: "Header always set"
+# runs after PHP and overwrote the strict deny-all CSP that
+# ah_security_headers(false) sends for api/google/github/claude
+# (and the sandbox CSP for action=file), so live API responses got
+# the weak static-page CSP. PHP entry points own their CSP; only
+# static HTML pages get the inline-allowing CSP below. The other
+# headers are identical to the PHP ones, so global set is harmless.
+# Guarded so a host without mod_headers never 500s.
 <IfModule mod_headers.c>
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+  Header always set Referrer-Policy "no-referrer"
   Header always set X-Content-Type-Options "nosniff"
   Header always set X-Frame-Options "DENY"
-  Header always set Referrer-Policy "strict-origin-when-cross-origin"
-  Header always set Strict-Transport-Security "max-age=31536000"
+  Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains" env=HTTPS
+  <FilesMatch "\.(html|htm)$">
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+  </FilesMatch>
 </IfModule>
+Options -Indexes

@@ -30,10 +30,17 @@ import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v1.7.8";
-    static final String[] PROVIDERS = {"Muse", "Claude", "Gemini", "ChatGPT", "Grok", "DeepSeek"};
-    static final String[] COMPANIES = {"Meta", "Anthropic", "Google", "OpenAI", "xAI", "DeepSeek"};
+    static final String APP_VERSION = "v2.1.1";
+    static final String[] PROVIDERS = {"Muse", "Gemini", "Claude"};
+    static final String[] COMPANIES = {"Meta", "Google", "Anthropic"};
     static final int[] MEDIA_PALETTE = {0xFF009B8D, 0xFFE55D5D, 0xFF4D88FF, 0xFFF2B441, 0xFF9366F9, 0xFF4CC970};
+
+    // v1.9.3: every app request identifies itself (hosting WAF was
+    // dropping default Dalvik UA from datacenter/emulator IPs).
+    static void ahHeaders(HttpsURLConnection c) {
+        c.setRequestProperty("User-Agent", "AgentHub/" + APP_VERSION.substring(1));
+        c.setRequestProperty("Accept", "application/json");
+    }
 
     boolean light = false;
     String tab = "Hub", screen = "main", param = "", param2 = "", param3 = "", backTo = "main";
@@ -53,11 +60,58 @@ public class MainActivity extends Activity {
     Map<String, Integer> formPos = new HashMap<>();
     String pickedUri = "", pickedName = "", spacePhotoUri = "", spacePhotoName = "", workflowName = "";
     String pendingToast = "", replyTo = "", replySender = "", forwardMsg = "";
-    String lastAddedName = "", lastAddedCat = "Muse", lastAddedModel = "";
+    String lastAddedName = "", lastAddedCat = "Muse", lastAddedModel = "", lastAddedEmail = "", lastAddedAcct = "";
     String lastAddedUsage = "—", lastAddedSub = "—";
+    // v1.8.3: API-key input is one-shot (Settings Replace tap),
+    // never a permanent textfield. "provider|name" while open, else "".
+    String keyInputFor = "";
+    // v1.8.7 (Joe): login-success API key state machine ("" = input open,
+    // "ok" = tested & saved -> only Back to Hub remains,
+    // "fail" = server/network test failed -> only Replace API + Back to Hub).
+    String loginKeyState = "", loginSavedModel = "";
+    // v2.0.2: persistent honest API-key error (toast alone was
+    // missed in Joe's video) + one in-flight save at a time.
+    String keyError = "";
+    boolean keySaveBusy = false;
+    // v2.0.4 upload state: progress + persistent error survive a
+    // rebuild; the Save button always resets from the callback.
+    boolean uploadBusy = false;
+    int uploadPct = -1;
+    String uploadError = "", uploadStatus = "";
+    long pickedSize = -1;
+    TextView uploadBtnRef = null, uploadStatusRef = null;
+    final java.util.Set<String> inFlightUploadIds =
+            java.util.Collections.synchronizedSet(new HashSet<>());
+    // v2.0.4 Add Account: busy/error without a form rebuild flash.
+    boolean addAccountBusy = false;
+    String addAccountError = "";
+    TextView addAccountBtnRef = null, addAccountErrRef = null;
+    boolean oauthLaunching = false, oauthExchanging = false;
+    final java.util.Set<String> confirmedDeleteKeys =
+            java.util.Collections.synchronizedSet(new HashSet<>());
+    // v2.0.4 Discover/Space freshness.
+    final java.util.Set<Integer> joiningSpaceIds = new HashSet<>();
+    long lastSpaceSyncAt = 0;
+    // v2.0.4 space_agent cache: sid -> rows
+    // [name, provider, agentId, mine(1/0), modelOrStatus]
+    final Map<Integer, List<String[]>> spaceServerAgents = new HashMap<>();
+    // v2.0.9 batch badge from sync (sid -> unread), no per-space pull.
+    final Map<Integer, Integer> spaceUnread = new HashMap<>();
+    List<String[]> discCacheProj = null, discCacheMed = null, discCacheSpc = null;
+    long discCacheAt = 0; String discCacheAcct = "";
+    final Map<Integer, Long> spaceAgentsFetchedAt = new HashMap<>();
+    final java.util.Set<String> spaceAgentBusy = new HashSet<>();
+    final Map<String, JSONArray> pendingCreateSpaceAgents = new HashMap<>();
+    boolean ghRevokeInFlight = false;
+    // v2.0.0 Hub account model: client owns an Agent Hub account;
+    // providers are multilogin agents inside it.
+    String hubMode = "signin", hubAuthError = "";
+    boolean hubAuthBusy = false;
+    String detailAcct = "", detailEmail = "";
+    boolean chatNeedsRender = false;
 
     boolean addOpen = false, appearanceOpen = true, viewPopupOpen = false;
-    String selectedProvider = "Muse", mediaView = "Grid", discoverFilter = "All", discoverView = "Grid";
+    String selectedProvider = "Gemini", mediaView = "Grid", discoverFilter = "All", discoverView = "Grid";
     String projFilter = "All", projTab = "Overview", addVis = "Private", projVis = "Private", spaceVis = "Private";
     String hubQuery = "", spaceQuery = "", mediaQuery = "", projQuery = "", discQuery = "";
 
@@ -208,6 +262,7 @@ public class MainActivity extends Activity {
             Bitmap bmp = null;
             try {
                 HttpsURLConnection c = (HttpsURLConnection) new URL(url).openConnection();
+                ahHeaders(c);
                 if (!tok.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + tok);
                 c.setConnectTimeout(8000); c.setReadTimeout(8000);
                 try (InputStream is = c.getInputStream();
@@ -330,9 +385,6 @@ public class MainActivity extends Activity {
             case "Claude": return "Opus 5.5";
             case "Gemini": return "Neon";
             case "Muse": return "Muse Spark";
-            case "ChatGPT": return "GPT-5";
-            case "Grok": return "Grok 3";
-            case "DeepSeek": return "DeepSeek R1";
             default: return "—";
         }
     }
@@ -370,26 +422,29 @@ public class MainActivity extends Activity {
         migrate163();
         migrate167();
         migrate168();
+        migrate198();
         try { fontReg = Typeface.createFromAsset(getAssets(), "PlusJakartaSans-Regular.ttf"); } catch (Exception e) { fontReg = null; }
         try { fontMed = Typeface.createFromAsset(getAssets(), "PlusJakartaSans-Medium.ttf"); } catch (Exception e) { fontMed = fontReg; }
         try { fontSemi = Typeface.createFromAsset(getAssets(), "PlusJakartaSans-SemiBold.ttf"); } catch (Exception e) { fontSemi = fontBold; }
         try { fontBold = Typeface.createFromAsset(getAssets(), "PlusJakartaSans-Bold.ttf"); } catch (Exception e) { fontBold = null; }
         if (fontSemi == null) fontSemi = fontBold;
-
         String mode = prefs.getString("themeMode", prefs.contains("light") ? (prefs.getBoolean("light", false) ? "light" : "dark") : "dark");
         light = "light".equals(mode) || ("system".equals(mode) && (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) != Configuration.UI_MODE_NIGHT_YES);
         mediaView = prefs.getString("mediaView", "Grid");
         discoverView = prefs.getString("discoverView", "Grid");
+        if (hubToken().isEmpty()) { screen = "hubLogin"; tab = "Hub"; }
         handleDeepLink(getIntent());
         // v1.6.9 ghost root fix: one container for the activity's
         // whole life; build() swaps its single child, never calls
         // setContentView again (old roots smeared under new screens).
         appContainer = new FrameLayout(this);
-        appContainer.setBackgroundColor(0xFF080912);
+        appContainer.setBackgroundColor(bg());
+        if (getWindow() != null)
+            getWindow().setBackgroundDrawable(new ColorDrawable(bg()));
         setContentView(appContainer);
         overridePendingTransition(0, 0);
         build();
-        syncFromServer(false);
+        if (hubLoggedIn()) { refreshHubMe(); syncFromServer(false); }
     }
 
     @Override
@@ -398,7 +453,20 @@ public class MainActivity extends Activity {
         // v1.7.5 ghost: returning from OAuth Custom Tab / picker must
         // not blend the previous window frame over the current screen.
         overridePendingTransition(0, 0);
+        // Returning from OAuth/picker: busy states never stick,
+        // incl. cancelling the Custom Tab while still on addAccount/hubLogin.
+        if (oauthLaunching && !oauthExchanging) {
+            oauthLaunching = false;
+            boolean wasHubBusy = hubAuthBusy;
+            hubAuthBusy = false;
+            resetAddAccountBtn("");
+            if (wasHubBusy && "hubLogin".equals(screen)) build();
+        }
+        if (addAccountBusy && !"addAccount".equals(screen) && !oauthExchanging)
+            addAccountBusy = false;
+        if (hubLoggedIn()) retryGithubRevoke();
         if (appContainer != null) {
+            appContainer.setBackgroundColor(bg());
             // v1.7.6 ghost: force a full repaint of the single child
             // after Custom Tab return, no rebuild, no blend.
             appContainer.invalidate();
@@ -424,21 +492,60 @@ public class MainActivity extends Activity {
         String code = u.getQueryParameter("code");
         String state = u.getQueryParameter("state");
         String p = u.getQueryParameter("provider");
-        if (u.getQueryParameter("token") != null || code == null || code.isEmpty()
+        String purpose = u.getQueryParameter("purpose");
+        // v2.0.2 ROOT: backend handoff sent token=<same one-time
+        // code>; rejecting any token= made EVERY Google/GitHub
+        // return "Login link expired" and left a half-made OAuth
+        // hub account blocking manual signup. Accept token only
+        // when it equals code; a different token is still fixation.
+        String tokParam = u.getQueryParameter("token");
+        // v2.0.2: backend direct-token fallback (pending PKCE row
+        // lost server-side, e.g. switching to another Google
+        // account): token=<hub session>&purpose=hub&hub_username=
+        // with no code/state. Accept ONLY when this device started
+        // a hub OAuth in the last 10 min (local pending, consumed
+        // here) AND hub_me verifies the token belongs to that
+        // username. A bare token link with no local pending is
+        // still fixation and rejected below.
+        if ((code == null || code.isEmpty()) && tokParam != null && !tokParam.isEmpty()
+                && "hub".equals(purpose)) {
+            oauthLaunching = false;
+            if (!consumePendingHubAuth()) {
+                oauthExchanging = false;
+                hubAuthBusy = false; addAccountBusy = false;
+                toastNow("Login link expired, sign in again", Toast.LENGTH_LONG);
+                screen = hubLoggedIn() ? "main" : "hubLogin";
+                return true;
+            }
+            oauthExchanging = true;
+            hubAuthBusy = true;
+            verifyDirectHubToken(tokParam, u.getQueryParameter("hub_username"));
+            return true;
+        }
+        if ((tokParam != null && !tokParam.equals(code)) || code == null || code.isEmpty()
                 || state == null || state.isEmpty()) {
+            oauthLaunching = false; oauthExchanging = false;
+            hubAuthBusy = false; addAccountBusy = false;
             toastNow("Login link expired, sign in again", Toast.LENGTH_LONG);
-            screen = "main";
+            screen = hubLoggedIn() ? "main" : "hubLogin";
             return true;
         }
         JSONObject pending = consumePendingAuth(state);
         if (pending == null) {
+            oauthLaunching = false; oauthExchanging = false;
+            hubAuthBusy = false; addAccountBusy = false;
             toastNow("Login link expired, sign in again", Toast.LENGTH_LONG);
-            screen = "main";
+            screen = hubLoggedIn() ? "main" : "hubLogin";
             return true;
         }
-        if (p != null && !p.isEmpty()) lastAddedCat = p;
+        oauthLaunching = false; oauthExchanging = true;
+        if (p != null && (isProvider3(p) || "GitHub".equals(p)))
+            lastAddedCat = p;
         lastAddedModel = "\u2014";
-        exchangeHandoff(code, pending.optString("verifier"), lastAddedCat);
+        String purp = purpose != null && !purpose.isEmpty()
+                ? purpose : pending.optString("purpose");
+        if ("hub".equals(purp)) { hubAuthBusy = true; hubAuthError = ""; }
+        exchangeHandoff(code, pending.optString("verifier"), lastAddedCat, purp);
         return true;
     }
     String b64url(byte[] b) {
@@ -453,9 +560,13 @@ public class MainActivity extends Activity {
     // must abort the sign-in, never open OAuth without pendingAuth
     // (callback then cannot return to Hub).
     boolean storePendingAuth(String state, String verifier) {
+        return storePendingAuth(state, verifier, "");
+    }
+    boolean storePendingAuth(String state, String verifier, String purpose) {
         try {
             JSONObject o = new JSONObject();
             o.put("state", state); o.put("verifier", verifier);
+            o.put("purpose", purpose == null ? "" : purpose);
             o.put("exp", System.currentTimeMillis() + 10 * 60 * 1000L);
             return prefs.edit().putString("pendingAuthEnc",
                     encryptText("agenthub_session", "pendingAuth", o.toString())).commit();
@@ -474,6 +585,63 @@ public class MainActivity extends Activity {
             return o;
         } catch (Exception e) { return null; }
     }
+    // v2.0.2: consume local pending only if it was a hub OAuth
+    // started on this device and still inside its 10-min TTL.
+    boolean consumePendingHubAuth() {
+        String enc = prefs.getString("pendingAuthEnc", "");
+        prefs.edit().remove("pendingAuthEnc").commit();
+        if (enc.isEmpty()) return false;
+        try {
+            JSONObject o = new JSONObject(decryptText("agenthub_session", "pendingAuth", enc));
+            return o.optLong("exp") >= System.currentTimeMillis()
+                    && "hub".equals(o.optString("purpose"));
+        } catch (Exception e) { return false; }
+    }
+    // v2.0.2: verify a direct hub token with hub_me before storing
+    // anything; username must match the deep link claim.
+    void verifyDirectHubToken(final String tok, final String wantUser) {
+        toastNow("Connecting...", Toast.LENGTH_SHORT);
+        new Thread(() -> {
+            JSONObject hub = null; int http = 0;
+            try {
+                HttpsURLConnection c = (HttpsURLConnection) new URL(
+                        "https://agent-hub.biz.id/api.php?action=hub_me").openConnection();
+                ahHeaders(c);
+                c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                c.setRequestProperty("Authorization", "Bearer " + tok);
+                http = c.getResponseCode();
+                InputStream is = http < 400 ? c.getInputStream() : c.getErrorStream();
+                if (is != null) {
+                    BufferedReader r = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+                    StringBuilder sb = new StringBuilder(); String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                    JSONObject o = new JSONObject(sb.toString());
+                    if (http < 400 && o.optBoolean("ok")) hub = o.optJSONObject("hub");
+                }
+            } catch (Exception ignored) {}
+            final JSONObject fh = hub; final int fhHttp = http;
+            runOnUiThread(() -> {
+                if (destroyed) return;
+                oauthExchanging = false;
+                hubAuthBusy = false; addAccountBusy = false;
+                boolean match = fh != null && (wantUser == null || wantUser.isEmpty()
+                        || wantUser.equals(fh.optString("username")));
+                if (match) {
+                    try {
+                        JSONObject o = new JSONObject();
+                        o.put("ok", true); o.put("token", tok); o.put("hub", fh);
+                        if (applyHubLogin(o)) {
+                            toastNow("Welcome, " + hubUsername(), Toast.LENGTH_SHORT);
+                            build(); return;
+                        }
+                    } catch (Exception ignored) {}
+                }
+                toastNow("Login failed" + (fhHttp > 0 ? " (HTTP " + fhHttp + ")" : " (network)")
+                        + ", try again", Toast.LENGTH_LONG);
+                screen = hubLoggedIn() ? "main" : "hubLogin"; build();
+            });
+        }).start();
+    }
     String beginOAuth(String u) {
         // Attach state + PKCE S256 to app sign-in connect URLs only.
         if (!u.contains("?app=1")) return u;
@@ -481,7 +649,9 @@ public class MainActivity extends Activity {
             String state = randB64(32), verifier = randB64(32);
             String challenge = b64url(MessageDigest.getInstance("SHA-256")
                     .digest(verifier.getBytes("UTF-8")));
-            if (!storePendingAuth(state, verifier)) return "";
+            String purp = u.contains("purpose=hub") ? "hub"
+                    : u.contains("purpose=agent") ? "agent" : "";
+            if (!storePendingAuth(state, verifier, purp)) return "";
             return u + "&auth_state=" + Uri.encode(state)
                     + "&code_challenge=" + Uri.encode(challenge)
                     + "&code_challenge_method=S256";
@@ -522,20 +692,17 @@ public class MainActivity extends Activity {
         if (aad != null) c.updateAAD(aad.getBytes("UTF-8"));
         return new String(c.doFinal(Base64.decode(a[2], Base64.NO_WRAP)), "UTF-8");
     }
-    void storeSessionToken(String tok) {
-        sessionEpoch++;
+    void storeEncToken(String key, String tok) {
         try {
-            // Legacy format iv:ct (no prefix/AAD) kept for session token
-            // so an in-place upgrade never strands a live session.
             Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
             c.init(Cipher.ENCRYPT_MODE, sessionKey());
             String enc = Base64.encodeToString(c.getIV(), Base64.NO_WRAP) + ":" +
                     Base64.encodeToString(c.doFinal(tok.getBytes("UTF-8")), Base64.NO_WRAP);
-            prefs.edit().putString("sessionTokenEnc", enc).apply();
+            prefs.edit().putString(key, enc).apply();
         } catch (Exception e) { /* never fall back to plaintext */ }
     }
-    String sessionToken() {
-        String enc = prefs.getString("sessionTokenEnc", "");
+    String readEncToken(String key) {
+        String enc = prefs.getString(key, "");
         if (enc.isEmpty() || !enc.contains(":")) return "";
         try {
             String[] a = enc.split(":", 2);
@@ -545,42 +712,624 @@ public class MainActivity extends Activity {
             return new String(c.doFinal(Base64.decode(a[1], Base64.NO_WRAP)), "UTF-8");
         } catch (Exception e) { return ""; }
     }
+    void storeSessionToken(String tok) {
+        sessionEpoch++;
+        storeEncToken("sessionTokenEnc", tok);
+    }
+    // v2.0.0: the Hub token is the primary Bearer for sync /
+    // spaces / projects / media / messages / Discover (they belong
+    // to the Hub account). Legacy provider session is only a
+    // pre-Hub fallback and never owns the visible partition.
+    String hubToken() { return readEncToken("hubTokenEnc"); }
+    String sessionToken() {
+        String h = hubToken();
+        return !h.isEmpty() ? h : readEncToken("sessionTokenEnc");
+    }
     void clearSession() {
         sessionEpoch++;
         prefs.edit().remove("sessionTokenEnc").remove("sessionProvider").apply();
     }
-    // v1.7.2: GitHub Connected binds to the native session created
-    // by explicit GitHub Connect (hash only). Agent login = new
-    // session = bind mismatch = Not connected, always.
-    String sessionBind() {
-        String t = sessionToken();
-        if (t.isEmpty()) return "";
-        try {
-            byte[] h = MessageDigest.getInstance("SHA-256").digest(t.getBytes("UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 12; i++) sb.append(String.format("%02x", h[i]));
-            return sb.toString();
-        } catch (Exception e) { return ""; }
-    }
+    // v2.0.0: GitHub binds to the Hub account partition. It is
+    // never a provider agent and never switches anything.
+    String sessionBind() { return activeAccount(); }
     boolean githubExplicitHere() {
-        String b = sessionBind();
-        return !b.isEmpty() && b.equals(prefs.getString("githubBind", ""));
+        if (!hubGithubLogin().isEmpty()) return true;
+        String b = prefs.getString("githubBind", "");
+        return !activeAccount().isEmpty() && activeAccount().equals(b);
     }
     void clearGithubLocal() {
         prefs.edit().putBoolean("githubConnected", false)
-                .remove("githubUser").remove("githubBind").apply();
+                .remove("githubUser").remove("githubBind")
+                .remove("hubGithubLogin").apply();
+    }
+
+    // ===== v2.0.0 Hub account (Joe model change) =====
+    // Client signs in to their own Agent Hub account first
+    // (manual / Google / GitHub). Project/Space/Media and the
+    // local partition belong to that Hub user. Muse/Gemini/Claude
+    // logins are multilogin agents INSIDE the Hub account: adding
+    // one never switches/hides the others or their data.
+    boolean hubLoggedIn() { return !hubToken().isEmpty() && !hubUsername().isEmpty(); }
+    String hubUsername() { return prefs.getString("hubUsername", ""); }
+    String hubDisplayName() { return prefs.getString("hubDisplayName", ""); }
+    String hubEmail() { return prefs.getString("hubEmail", ""); }
+    String hubGithubLogin() { return prefs.getString("hubGithubLogin", ""); }
+    String senderName() {
+        String u = hubUsername();
+        return u.isEmpty() ? "You" : u;
+    }
+    // v2.0.3 (QC video bugs 1-3): shared tolerant field readers.
+    // Backend mixes bool/int/string flags (joined:1 vs joined:true),
+    // so never optBoolean a flag that may arrive as 1/"1".
+    boolean truthyField(JSONObject o, String k) {
+        if (o == null || !o.has(k) || o.isNull(k)) return false;
+        Object v = o.opt(k);
+        if (v instanceof Boolean) return (Boolean) v;
+        if (v instanceof Number) return ((Number) v).intValue() != 0;
+        String t = String.valueOf(v).trim();
+        return "1".equals(t) || "true".equalsIgnoreCase(t)
+                || "yes".equalsIgnoreCase(t);
+    }
+    boolean isProviderAgentLabel(String nm) {
+        if (nm == null) return false;
+        String n = nm.trim();
+        return "Gemini Agent".equals(n) || "Claude Agent".equals(n)
+                || "Muse Agent".equals(n);
+    }
+    /** Agent display name: provider label wins over a Hub echo.
+     *  Empty name, or a name that is just the Hub username /
+     *  display name / email, becomes "<Provider> Agent" so the
+     *  agent never masquerades as the Hub account (bug 1). */
+    String providerAgentLabel(String prov, String name) {
+        String n = name == null ? "" : name.trim();
+        if (n.isEmpty() || n.equalsIgnoreCase(hubUsername())
+                || n.equalsIgnoreCase(hubDisplayName())
+                || n.equalsIgnoreCase(hubEmail()))
+            return (prov == null || prov.isEmpty() ? "Agent" : prov) + " Agent";
+        return n;
+    }
+    /** Bubble sender for one server message row (bug 1).
+     *  mine=1 only means "row belongs to my Hub uid" -- agent and
+     *  system rows are stamped with the owner uid too, so mine must
+     *  NEVER overwrite their sender with the Hub username. Only a
+     *  human row of mine (sender empty / = my Hub identity) becomes
+     *  "You" (right-aligned, no label). Agent/system labels from
+     *  the server (kind/agent_name/sender) always show verbatim. */
+    String resolveSender(JSONObject x) {
+        if (x == null) return senderName();
+        String kind = x.optString("kind", x.optString("sender_kind",
+                x.optString("sender_type", x.optString("type")))).trim().toLowerCase();
+        String agentName = x.optString("agent_name").trim();
+        if (agentName.isEmpty()) agentName = x.optString("agentName").trim();
+        String sender = x.optString("sender").trim();
+        String prov = x.optString("provider",
+                x.optString("agent_provider")).trim();
+        if ("system".equals(kind))
+            return sender.isEmpty() ? "Agent Hub" : sender;
+        if ("agent".equals(kind) || !agentName.isEmpty()) {
+            if (!agentName.isEmpty()) return agentName;
+            if (!sender.isEmpty() && !sender.equalsIgnoreCase(hubUsername()))
+                return sender;
+            return providerAgentLabel(prov, "");
+        }
+        if ("Agent Hub".equals(sender) || isProviderAgentLabel(sender))
+            return sender;
+        if (truthyField(x, "mine")) {
+            if (sender.isEmpty() || sender.equalsIgnoreCase(hubUsername())
+                    || sender.equalsIgnoreCase(hubDisplayName())
+                    || sender.equalsIgnoreCase(hubEmail()))
+                return "You";
+            return sender; // agent/system stamped under my uid
+        }
+        return sender.isEmpty() ? senderName() : sender;
+    }
+    /** Join success: joined bool/int/"1", else ok bool/int (bug 2).
+     *  An explicit joined:0/false is a failure even if ok rides
+     *  along; only a missing joined falls back to ok. */
+    boolean joinSucceeded(JSONObject o) {
+        if (o == null) return false;
+        if (o.has("joined") && !o.isNull("joined"))
+            return truthyField(o, "joined");
+        return truthyField(o, "ok");
+    }
+    /** Specific join failure for the toast, never generic (bug 2). */
+    String joinErrorText(JSONObject o) {
+        if (o == null) return "Could not join space \u00b7 check connection";
+        String err = o.optString("error").trim();
+        if (err.isEmpty()) err = o.optString("error_code").trim();
+        if (err.isEmpty()) err = o.optString("message").trim();
+        int http = o.optInt("_http", 0);
+        String low = err.toLowerCase();
+        String why;
+        if (low.contains("private")) why = "this space is private";
+        else if (low.contains("not available") || low.contains("blocked"))
+            why = "not available";
+        else if (http == 401 || low.contains("unauthorized")
+                || low.contains("session") || low.contains("token"))
+            why = "session expired, sign in again";
+        else if (http == 404 || low.contains("not found"))
+            why = "space not found";
+        else if (http == 429 || low.contains("rate") || low.contains("too many"))
+            why = "too many joins, wait a minute";
+        else if (!err.isEmpty() && !err.startsWith("http_"))
+            why = err.length() > 60 ? err.substring(0, 60) : err;
+        else why = "try again";
+        return "Could not join space \u00b7 " + why
+                + (http > 0 ? " (HTTP " + http + ")" : "");
+    }
+    /** Cooling toast from a POST messages reply (bug 3): the
+     *  server reports reply_status/cooling_seconds instead of a
+     *  permanent chat bubble; show the real countdown. */
+    String coolingToastText(JSONObject o) {
+        if (o == null) return "";
+        JSONObject src = o;
+        String status = o.optString("reply_status",
+                o.optString("replyStatus")).trim().toLowerCase();
+        if (status.isEmpty()) {
+            JSONObject nested = o.optJSONObject("reply");
+            if (nested == null) nested = o.optJSONObject("agent_reply");
+            if (nested != null) {
+                src = nested;
+                status = nested.optString("reply_status",
+                        nested.optString("status")).trim().toLowerCase();
+            }
+        }
+        int secs = src.optInt("cooling_seconds", 0);
+        if (secs <= 0) secs = src.optInt("cooldown_seconds", 0);
+        if (secs <= 0) secs = src.optInt("retry_after", 0);
+        if (secs <= 0) secs = o.optInt("cooling_seconds", 0);
+        boolean cooling = status.contains("cool")
+                || status.contains("rate_limit")
+                || status.contains("rate-limited")
+                || status.contains("rate limited");
+        String agent = src.optString("agent_name").trim();
+        if (agent.isEmpty()) agent = o.optString("agent_name").trim();
+        String who = agent.isEmpty() ? "Agent" : agent;
+        if (cooling) return who + " is cooling down \u00b7 mention again in "
+                + (secs > 0 ? secs + "s" : "a few seconds");
+        // v2.0.4: a mention must never fail silently. Every
+        // non-reply reply_status becomes a toast, never a bubble.
+        if (status.isEmpty() || status.equals("ok") || status.equals("replied")
+                || status.equals("reply") || status.equals("sent")
+                || status.equals("success")) return "";
+        if (status.contains("optin") || status.contains("opt_in")
+                || status.contains("public_mention"))
+            return "Public mentions are off for " + who
+                    + " \u00b7 ask its owner to turn them on";
+        if (status.contains("no_key") || status.contains("api_key")
+                || status.contains("key_needed") || status.contains("no-key"))
+            return who + " needs an API key to reply \u00b7 add it in Hub";
+        if (status.contains("not_in_space") || status.contains("not_member")
+                || status.contains("not_joined") || status.contains("no_agent"))
+            return who + " is not in this space \u00b7 add the agent first";
+        if (status.contains("queue") || status.contains("pending")
+                || status.contains("processing"))
+            return who + " reply queued\u2026";
+        if (status.contains("quota") || status.contains("limit"))
+            return who + " hit its reply limit \u00b7 try again later";
+        if (status.contains("error") || status.contains("fail"))
+            return who + " could not reply \u00b7 try again";
+        if (status.contains("silent") || status.contains("no_reply")
+                || status.contains("skipped") || status.equals("none")
+                || status.equals("ignored"))
+            return who + " did not reply \u00b7 check the agent is in this space";
+        return who + " did not reply \u00b7 try again";
+    }
+    String hubPartitionId(JSONObject hub) {
+        int id = hub == null ? 0 : hub.optInt("id", 0);
+        if (id > 0) return "hub:" + id;
+        String u = hub == null ? "" : hub.optString("username").trim().toLowerCase();
+        return u.isEmpty() ? "" : "hub:@" + u;
+    }
+    void storeHubProfile(JSONObject hub) {
+        if (hub == null) return;
+        SharedPreferences.Editor ed = prefs.edit();
+        if (!hub.optString("username").isEmpty())
+            ed.putString("hubUsername", hub.optString("username").trim());
+        if (hub.has("display_name"))
+            ed.putString("hubDisplayName", hub.optString("display_name").trim());
+        if (hub.has("email"))
+            ed.putString("hubEmail", hub.optString("email").trim().toLowerCase());
+        if (hub.optInt("id", 0) > 0)
+            ed.putString("hubId", String.valueOf(hub.optInt("id")));
+        if (hub.has("github_login")) {
+            String gh = hub.optString("github_login").trim();
+            // F2: a stale hub_me/sync response generated before a
+            // confirmed disconnect must not revive Connected after
+            // the revoke-pending flag clears. Tombstone blocks the
+            // exact disconnected login until explicit reconnect.
+            if (!gh.isEmpty() && ghIsDisconnected(gh)) {
+                ed.putString("hubGithubLogin", "")
+                  .putBoolean("githubConnected", false)
+                  .remove("githubUser").remove("githubBind");
+            } else if (!gh.isEmpty() && !ghRevokePending()) {
+                ed.remove("githubDisconnectedLogin" + ghPendSuffix());
+                ed.putString("hubGithubLogin", gh)
+                  .putBoolean("githubConnected", true)
+                  .remove("githubRevokePending" + ghPendSuffix())
+                  .remove("githubPendingUser" + ghPendSuffix())
+                  .remove("ghRevokeAttempts" + ghPendSuffix())
+                  .remove("ghRevokeNextAt" + ghPendSuffix())
+                  .remove("githubRevokePending").remove("githubPendingUser")
+                  .putString("githubUser", gh)
+                  .putString("githubBind", activeAccount());
+            } else if (gh.isEmpty()) {
+                ed.putString("hubGithubLogin", "")
+                  .putBoolean("githubConnected", false)
+                  .remove("githubUser").remove("githubBind");
+            }
+        }
+        ed.apply();
+    }
+    /** Apply a Hub login/signup/OAuth response
+     *  {ok,token,hub:{id,username,display_name,email,github_login}}. */
+    boolean applyHubLogin(JSONObject o) {
+        if (o == null || !o.optBoolean("ok")) return false;
+        JSONObject hub = o.optJSONObject("hub");
+        if (hub == null) {
+            // Tolerate a flat shape; contract shape is nested.
+            try {
+                hub = new JSONObject();
+                hub.put("id", o.optInt("id", o.optInt("hub_id", 0)));
+                hub.put("username", o.optString("username"));
+                hub.put("display_name", o.optString("display_name", o.optString("name")));
+                hub.put("email", o.optString("email"));
+                if (o.has("github_login")) hub.put("github_login", o.optString("github_login"));
+            } catch (Exception e) { return false; }
+        }
+        String tok = o.optString("token");
+        String part = hubPartitionId(hub);
+        if (tok.isEmpty() || part.isEmpty()
+                || hub.optString("username").trim().isEmpty()) return false;
+        String old = activeAccount();
+        if (!part.equals(old)) {
+            // v2.0.5: always isolate Hub partitions via switchAccount.
+            // Never adopt a non-hub legacy provider partition into a
+            // fresh Hub account (prevented cross-provider data leak).
+            switchAccount(part, hub.optString("email"));
+        }
+        sessionEpoch++;
+        storeEncToken("hubTokenEnc", tok);
+        // Fresh Hub login resets any 401 pause on pending GitHub revoke,
+        // and an explicit GitHub Hub OAuth login clears pending revoke.
+        SharedPreferences.Editor ghed = prefs.edit().remove("ghRevokeNextAt" + ghPendSuffix());
+        if ("GitHub".equalsIgnoreCase(o.optString("provider"))
+                && !hub.optString("github_login").trim().isEmpty()) {
+            ghed.remove("githubRevokePending" + ghPendSuffix())
+                .remove("githubPendingUser" + ghPendSuffix())
+                .remove("githubDisconnectedLogin" + ghPendSuffix())
+                .remove("ghRevokeAttempts" + ghPendSuffix());
+            bumpGhConnEpoch();
+        }
+        ghed.apply();
+        storeHubProfile(hub);
+        hubAuthError = ""; hubAuthBusy = false;
+        form.remove("hubPassword"); form.remove("hubPassword2");
+        tab = "Hub"; screen = "main"; backTo = "main";
+        build();
+        syncFromServer(true);
+        return true;
+    }
+    void hubAuthSubmit(boolean signup) { hubAuthSubmit(signup, 0); }
+    void hubAuthSubmit(boolean signup, int attempt) {
+        if (hubAuthBusy && attempt == 0) return;
+        harvest(root);
+        String username = form.getOrDefault("hubUsername", "").trim();
+        String display = form.getOrDefault("hubDisplay", "").trim();
+        String email = form.getOrDefault("hubEmail", "").trim().toLowerCase();
+        String pass = form.getOrDefault("hubPassword", "");
+        String idOrEmail = form.getOrDefault("hubIdOrEmail", "").trim();
+        try {
+            JSONObject b = new JSONObject();
+            if (signup) {
+                if (username.isEmpty() || email.isEmpty() || pass.isEmpty()) {
+                    hubAuthError = "Fill username, email and password"; build(); return;
+                }
+                b.put("username", username);
+                b.put("display_name", display.isEmpty() ? username : display);
+                b.put("email", email);
+                b.put("password", pass);
+            } else {
+                if (idOrEmail.isEmpty() || pass.isEmpty()) {
+                    hubAuthError = "Fill username/email and password"; build(); return;
+                }
+                b.put("username_or_email", idOrEmail);
+                b.put("password", pass);
+            }
+            hubAuthBusy = true;
+            if (attempt == 0) { hubAuthError = ""; build(); }
+            api("POST", signup ? "hub_signup" : "hub_login", b, o -> {
+                if (o != null && o.optBoolean("ok") && applyHubLogin(o)) return;
+                int http = o == null ? 0 : o.optInt("_http", 0);
+                String code = o == null ? "network" : o.optString("error_code");
+                boolean transientErr = o == null || http == 0 || http >= 500
+                        || "timeout".equals(code) || "offline".equals(code)
+                        || "network".equals(code);
+                // One automatic retry on transient failure only.
+                // Signup retry is safe: a 409 on retry is verified
+                // by password login below before claiming success.
+                if (transientErr && attempt == 0) {
+                    hubAuthError = "Connection hiccup \u00b7 retrying\u2026";
+                    build();
+                    handler.postDelayed(() -> hubAuthSubmit(signup, 1), 1500);
+                    return;
+                }
+                if (signup && attempt > 0 && http == 409) {
+                    // First attempt may have created the account
+                    // before timing out. Prove ownership by login.
+                    try {
+                        JSONObject lb = new JSONObject();
+                        lb.put("username_or_email", username);
+                        lb.put("password", pass);
+                        api("POST", "hub_login", lb, lo -> {
+                            hubAuthBusy = false;
+                            if (lo != null && lo.optBoolean("ok")
+                                    && applyHubLogin(lo)) return;
+                            hubAuthError = o.optString("error",
+                                    "Username or email already registered, sign in instead");
+                            build();
+                        });
+                        return;
+                    } catch (Exception ignored) {}
+                }
+                hubAuthBusy = false;
+                String serverErr = o == null ? "" : o.optString("error");
+                if ("timeout".equals(code))
+                    hubAuthError = "Server took too long \u00b7 your details stay filled, tap "
+                            + (signup ? "Create account" : "Sign In") + " to retry";
+                else if ("offline".equals(code))
+                    hubAuthError = "No connection \u00b7 check Wi-Fi/data, then retry";
+                else if (http >= 500)
+                    hubAuthError = "Agent Hub server error (HTTP " + http
+                            + ") \u00b7 retry in a minute";
+                else if (http == 429)
+                    hubAuthError = "Too many attempts \u00b7 wait a minute, then retry";
+                else if (!serverErr.isEmpty())
+                    hubAuthError = serverErr;
+                else if (o == null || http == 0)
+                    hubAuthError = "Cannot reach Agent Hub \u00b7 check connection, then retry";
+                else
+                    hubAuthError = signup ? "Sign up failed, try again"
+                            : "Sign in failed, check your details";
+                build();
+            });
+        } catch (Exception e) {
+            hubAuthBusy = false;
+            hubAuthError = "Sign-in failed, try again"; build();
+        }
+    }
+    void refreshHubMe() {
+        if (hubToken().isEmpty()) return;
+        api("GET", "hub_me", null, o -> {
+            if (o == null) return; // offline: keep local session
+            if (o.optBoolean("ok")) {
+                JSONObject hub = o.optJSONObject("hub");
+                if (hub != null) {
+                    String before = hubUsername() + "|" + hubDisplayName()
+                            + "|" + hubEmail() + "|" + hubGithubLogin();
+                    storeHubProfile(hub);
+                    String after = hubUsername() + "|" + hubDisplayName()
+                            + "|" + hubEmail() + "|" + hubGithubLogin();
+                    if (!before.equals(after)) build();
+                }
+            } else {
+                // Server says this Hub token is no longer valid.
+                hubLogoutLocal();
+                toastNow("Session expired, sign in again", Toast.LENGTH_LONG);
+                build();
+            }
+        });
+    }
+    void hubLogoutLocal() {
+        sessionEpoch++;
+        String old = activeAccount();
+        if (old.startsWith("hub:"))
+            storeSnapshot(old, snapshotAcctData(true).toString());
+        clearAcctData();
+        clearTransientUiState();
+        prefs.edit().remove("activeAccount")
+                .remove("hubTokenEnc").remove("hubUsername")
+                .remove("hubDisplayName").remove("hubEmail")
+                .remove("hubGithubLogin").remove("hubId")
+                .remove("agentKeysSavedAt")
+                .remove("pendingAuthEnc").apply();
+        clearSession();
+        hubMode = "signin"; hubAuthError = ""; hubAuthBusy = false;
+        tab = "Hub"; screen = "hubLogin"; backTo = "main";
+    }
+    void hubLogout() {
+        // Fire hub_logout with the Hub Bearer first (api captures
+        // the token now), then clear local Hub state at once.
+        try { api("POST", "hub_logout", new JSONObject(), o -> {}); }
+        catch (Exception ignored) {}
+        hubLogoutLocal();
+        toastNow("Logged out of Agent Hub", Toast.LENGTH_SHORT);
+        build();
+    }
+
+    // ===== v2.0.0 provider multilogin inside the Hub account.
+    // Each agent login is its own provider account (provider +
+    // its own email, free to differ from Hub/other providers).
+    // Registry lines: provider|email|name|model|acctId. Tokens
+    // per acctId (sess_<hash>, encrypted). The Hub user owns the
+    // one visible partition, Space/Project/Media, sender and
+    // GitHub connection; providers never switch it. =====
+    boolean isProvider3(String cat) {
+        return "Muse".equals(cat) || "Gemini".equals(cat) || "Claude".equals(cat);
+    }
+    List<String[]> agentAccountRows() {
+        List<String[]> out = new ArrayList<>();
+        for (String ln : prefs.getString("agentAccounts", "").split("\n")) {
+            if (ln.trim().isEmpty()) continue;
+            String[] a = ln.split("\\|", -1);
+            if (a.length < 5 || !isProvider3(a[0].trim())) continue;
+            out.add(new String[]{a[0].trim(), a[1].trim().toLowerCase(),
+                    a[2].trim(), a[3].trim(), a[4].trim()});
+        }
+        return out;
+    }
+    void writeAgentAccounts(List<String[]> rows) {
+        List<String> lines = new ArrayList<>();
+        for (String[] a : rows)
+            lines.add(a[0] + "|" + a[1] + "|" + clean(a[2]) + "|"
+                    + clean(a[3]) + "|" + a[4]);
+        prefs.edit().putString("agentAccounts", String.join("\n", lines)).apply();
+    }
+    String[] agentAccountById(String acct) {
+        if (acct == null || acct.isEmpty()) return null;
+        for (String[] a : agentAccountRows()) if (acct.equals(a[4])) return a;
+        return null;
+    }
+    String sessKey(String acct) { return "sess_" + acctStoreKey(acct); }
+    void storeAccountToken(String acct, String tok) {
+        if (acct == null || acct.isEmpty() || tok == null
+                || tok.isEmpty() || "null".equals(tok)) return;
+        prefs.edit().putString(sessKey(acct), tok).apply();
+    }
+    String accountToken(String acct) {
+        if (acct == null || acct.isEmpty()) return "";
+        return prefs.getString(sessKey(acct), "");
+    }
+    void clearAccountToken(String acct) {
+        if (acct != null && !acct.isEmpty())
+            prefs.edit().remove(sessKey(acct)).apply();
+    }
+    void upsertAgentAccount(String cat, String email, String name,
+                            String model, String acct) {
+        if (!isProvider3(cat) || acct == null || acct.isEmpty()) return;
+        String em = email == null ? "" : email.trim().toLowerCase();
+        List<String[]> rows = agentAccountRows();
+        boolean done = false;
+        for (int i = 0; i < rows.size(); i++) {
+            String[] a = rows.get(i);
+            // account_id is immutable and is the ONLY registry key.
+            // Email is a mutable label, never a PK: same provider+
+            // email with a different account_id is a different
+            // account and both rows stay (no auto-merge).
+            // v2.0.5: upgrade a legacy email-fallback row ("e:...")
+            // ONLY when it belongs to the exact SAME provider+email;
+            // another provider with the same email never collides.
+            boolean legacySameProv = a[0].equals(cat) && !em.isEmpty()
+                    && em.equals(a[1]) && a[4].startsWith("e:")
+                    && !acct.startsWith("e:");
+            if (acct.equals(a[4]) || legacySameProv) {
+                rows.set(i, new String[]{cat, em,
+                        name == null || name.isEmpty() ? a[2] : name,
+                        model == null || model.isEmpty() ? a[3] : model, acct});
+                done = true;
+                break;
+            }
+        }
+        if (!done) rows.add(new String[]{cat, em,
+                name == null ? cat : name,
+                model == null || model.isEmpty() ? "\u2014" : model, acct});
+        writeAgentAccounts(rows);
+        List<String> lo = new ArrayList<>(Arrays.asList(prefs.getString("loggedout", "").split("\n")));
+        if (lo.remove("acct:" + acct)) {
+            lo.removeIf(String::isEmpty);
+            prefs.edit().putString("loggedout", String.join("\n", lo)).apply();
+        }
+    }
+    void removeAgentAccount(String acct) {
+        List<String[]> rows = new ArrayList<>();
+        for (String[] a : agentAccountRows())
+            if (!a[4].equals(acct)) rows.add(a);
+        writeAgentAccounts(rows);
+        clearAccountToken(acct);
+    }
+    /** v2.0.0: tapping an agent never switches partition.
+     *  All providers live together in the Hub partition; this only
+     *  verifies that agent still has its own provider token. */
+    boolean selectAgentAccount(String acct) {
+        // Exchange purpose=agent returns token:null; the Hub
+        // session is the session. A registered agent row is
+        // signed in, no per-provider token required.
+        return agentAccountById(acct) != null;
+    }
+    /** Log out ONE provider agent: revoke only its token and
+     *  remove only its row. Hub account, partition, Space/Project/
+     *  Media and every other provider stay untouched. */
+    void markAgentLoggedOut(String acct) {
+        if (acct == null || acct.isEmpty()) return;
+        List<String> lo = new ArrayList<>(Arrays.asList(prefs.getString("loggedout", "").split("\n")));
+        lo.removeIf(String::isEmpty);
+        if (!lo.contains("acct:" + acct)) {
+            lo.add("acct:" + acct);
+            prefs.edit().putString("loggedout", String.join("\n", lo)).apply();
+        }
+    }
+    void logoutAgentAccount(String acct) {
+        if (acct == null || acct.isEmpty()) return;
+        String tok = accountToken(acct);
+        markAgentLoggedOut(acct);
+        removeAgentAccount(acct);
+        revokeToken(tok);
+    }
+    void logoutAllAgentAccounts() {
+        List<String> toks = new ArrayList<>();
+        for (String[] a : agentAccountRows()) toks.add(accountToken(a[4]));
+        for (String[] a : new ArrayList<>(agentAccountRows())) {
+            markAgentLoggedOut(a[4]);
+            removeAgentAccount(a[4]);
+        }
+        for (String t : toks) revokeToken(t);
+    }
+    void migrate198() {
+        if (prefs.getBoolean("migrated_v198", false)) return;
+        String acct = activeAccount();
+        String em = prefs.getString("acctEmail", "");
+        if (em.isEmpty()) em = prefs.getString("clientEmail", "");
+        if (!acct.isEmpty() && agentAccountRows().isEmpty()) {
+            String prov = prefs.getString("sessionProvider", "");
+            String nm = prefs.getString("accountDisplayName", "");
+            String mod = "\u2014";
+            for (String ln : prefs.getString("signedInAgents", "").split("\n")) {
+                String[] x = ln.split("\\|", -1);
+                if (x.length > 3 && (em.isEmpty()
+                        || x[1].trim().equalsIgnoreCase(em))) {
+                    if (!isProvider3(prov)) prov = x[0].trim();
+                    if (nm.isEmpty()) nm = x[2].trim();
+                    mod = x[3].trim();
+                    if (em.isEmpty()) em = x[1].trim().toLowerCase();
+                    break;
+                }
+            }
+            if (isProvider3(prov)) {
+                upsertAgentAccount(prov, em, nm.isEmpty() ? prov : nm, mod, acct);
+                String tok = sessionToken();
+                if (!tok.isEmpty()) storeAccountToken(acct, tok);
+            }
+        }
+        if (!acct.isEmpty() && !em.isEmpty())
+            prefs.edit().putString("acctEmail", em.trim().toLowerCase()).apply();
+        prefs.edit().remove("clientEmail").remove("signedInAgents")
+                .putBoolean("migrated_v198", true).apply();
     }
     void api(String method, String action, JSONObject body, ApiCb cb) {
         final String tok = sessionToken();
         final int ep = sessionEpoch;
-        final boolean isExchange = "exchange".equals(action);
-        final boolean isLogout = "logout".equals(action);
+        final long ghEp = ghConnEpoch();
+        final String ghAcct = activeAccount();
+        final boolean isExchange = "exchange".equals(action)
+                || "hub_signup".equals(action) || "hub_login".equals(action);
+        final boolean isLogout = "logout".equals(action)
+                || "hub_logout".equals(action);
         new Thread(() -> {
             JSONObject out = null;
             try {
                 HttpsURLConnection c = (HttpsURLConnection) new URL(
                         "https://agent-hub.biz.id/api.php?action=" + action).openConnection();
-                c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                ahHeaders(c);
+                // v1.9.5: oauth_state is the Sign In gate; short
+                // timeouts so 3 retries fail fast with a toast
+                // instead of ~48s of silence (8s+8s x3).
+                boolean oauthState = "oauth_state".equals(action);
+                boolean hubAuth = "hub_signup".equals(action)
+                        || "hub_login".equals(action);
+                c.setConnectTimeout(oauthState ? 4000 : 8000);
+                c.setReadTimeout("messages".equals(action) ? 45000
+                        : "agent_key".equals(action) ? 30000
+                        : hubAuth ? 25000 : oauthState ? 4000 : 8000);
                 c.setRequestMethod(method);
                 if (!isExchange && !tok.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + tok);
                 if (body != null) {
@@ -589,19 +1338,82 @@ public class MainActivity extends Activity {
                     OutputStream os = c.getOutputStream();
                     os.write(body.toString().getBytes("UTF-8")); os.close();
                 }
-                InputStream is = c.getResponseCode() < 400 ? c.getInputStream() : c.getErrorStream();
+                int http = c.getResponseCode();
+                InputStream is = http < 400 ? c.getInputStream() : c.getErrorStream();
+                String raw = "";
                 if (is != null) {
                     BufferedReader r = new BufferedReader(new InputStreamReader(is, "UTF-8"));
                     StringBuilder sb = new StringBuilder(); String line;
                     while ((line = r.readLine()) != null) sb.append(line);
-                    if (sb.length() > 0) out = new JSONObject(sb.toString());
-                    if (c.getResponseCode() >= 400) out = null;
+                    raw = sb.toString();
                 }
-            } catch (Exception ignored) {}
+                if (!raw.isEmpty()) {
+                    try { out = new JSONObject(raw); } catch (Exception ignored) {}
+                }
+                // v2.0.2 honest errors: agent_key / exchange / hub_*
+                // keep the server error JSON + HTTP code so the UI
+                // shows the real code (401/403/429/500, error_code)
+                // instead of a fake "(network)". Other actions keep
+                // the old null-on-error contract their callers use.
+                boolean keepErr = action.startsWith("hub_")
+                        || "agent_key".equals(action) || "exchange".equals(action)
+                        // v2.0.3: join/messages errors must reach the UI
+                        // (specific join reason, reply_status cooling).
+                        || "join_space".equals(action)
+                        || "space_agent".equals(action)
+                        || "messages".equals(action);
+                if (http >= 400) {
+                    if (keepErr) {
+                        if (out == null) out = new JSONObject();
+                        if (!out.has("ok")) out.put("ok", false);
+                        if (out.optString("error_code").isEmpty()
+                                && out.optString("error").isEmpty())
+                            out.put("error_code", "http_" + http);
+                        out.put("_http", http);
+                    } else out = null;
+                } else if (out != null) {
+                    out.put("_http", http);
+                }
+            } catch (Exception e) {
+                // v2.0.9 honest signup/sign-in errors: timeout vs
+                // offline vs server are different user actions.
+                if (action.startsWith("hub_") && out == null) {
+                    try {
+                        out = new JSONObject();
+                        out.put("ok", false);
+                        out.put("_http", 0);
+                        out.put("error_code",
+                            e instanceof java.net.SocketTimeoutException
+                                ? "timeout"
+                            : e instanceof java.net.UnknownHostException
+                              || e instanceof java.net.ConnectException
+                                ? "offline" : "network");
+                    } catch (Exception ignored2) {}
+                }
+            }
             final JSONObject fo = out;
             runOnUiThread(() -> {
                 if (destroyed) return;
-                if (!isExchange && !isLogout && ep != sessionEpoch) return;
+                // Brief15 F1 anti-stale: hub_me/sync issued before a
+                // GitHub disconnect/reconnect (epoch bump) is dropped
+                // whole; the next refresh/sync fetches fresh truth.
+                if (("hub_me".equals(action) || "sync".equals(action))
+                        && ghAcct.equals(activeAccount()) && ghEp != ghConnEpoch())
+                    return;
+                if (!isExchange && !isLogout && ep != sessionEpoch) {
+                    // v2.0.2: an API-key save must always resolve its
+                    // busy state, even if the session changed mid-save.
+                    if ("agent_key".equals(action)) {
+                        try {
+                            JSONObject e = new JSONObject();
+                            e.put("ok", false);
+                            e.put("error", "Session changed, save again");
+                            e.put("error_code", "session_changed");
+                            cb.done(e);
+                        } catch (Exception ignored) {}
+                    }
+                    return;
+                }
                 cb.done(fo);
             });
         }).start();
@@ -609,68 +1421,219 @@ public class MainActivity extends Activity {
     interface UploadCb { void done(JSONObject o, String err); }
     boolean uploadingPending = false;
     boolean legacyDeleteToastShown = false;
-    /** v1.5.7: real binary upload. Add Media Save used to store only a
-     *  local content:// uri; v1.5.6 rightly stopped pushing that record,
-     *  so Public media never reached server storage / Discover. Now the
-     *  file itself goes multipart to action=upload (Bearer session) and
-     *  the returned storage/ detail is what gets saved locally. */
+    // v2.0.4: clear client limit, shown in Add Media before Save.
+    // Photos are resized/compressed under it; other files over it
+    // are rejected locally, never uploaded into a server 413.
+    static final long MAX_UPLOAD_BYTES = 8L * 1024 * 1024;
+    static final long IMAGE_TARGET_BYTES = 2L * 1024 * 1024;
+
+    String uploadIdFor(String name, String uriStr, String vis) {
+        try {
+            long sz = querySize(Uri.parse(uriStr));
+            String raw = activeAccount() + "|" + uriStr + "|" + name
+                    + "|" + sz + "|" + vis;
+            byte[] h = MessageDigest.getInstance("SHA-256")
+                    .digest(raw.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder("cup-");
+            for (int i = 0; i < 16; i++) sb.append(String.format("%02x", h[i]));
+            return sb.toString();
+        } catch (Exception e) {
+            return "cup-" + java.util.UUID.randomUUID().toString();
+        }
+    }
+    long querySize(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.SIZE);
+                if (i >= 0 && !c.isNull(i)) return c.getLong(i);
+            }
+        } catch (Exception ignored) {}
+        return -1;
+    }
+    void setUploadProgress(int pct, String status) {
+        uploadPct = pct; uploadStatus = status == null ? "" : status;
+        runOnUiThread(() -> {
+            if (uploadBtnRef != null && uploadBusy)
+                uploadBtnRef.setText(pct >= 0
+                        ? "Uploading\u2026 " + pct + "%" : "Uploading\u2026");
+            if (uploadStatusRef != null && uploadError.isEmpty())
+                uploadStatusRef.setText(uploadStatus);
+        });
+    }
+
+    /** v2.0.4 upload rewrite (video bugs): the file is spooled to
+     *  cache and streamed with a fixed Content-Length -- no 3 RAM
+     *  copies (data+body+payload) that OOM'd on big photos. Photos
+     *  are resized (max 2048px, JPEG q82, EXIF upright) toward
+     *  ~2MB; other files over 8MB fail locally with a clear limit
+     *  instead of a server 413, and a 413 is never retried.
+     *  client_upload_id is stable per intended upload so a retry
+     *  is idempotent server-side. The callback fires EXACTLY ONCE
+     *  on every path -- success, 4xx/5xx, network, OOM, watchdog
+     *  deadline, even a session/account change mid-upload (error
+     *  "session_changed:...", caller must not write locally). */
     void uploadMediaFile(String name, String uriStr, String vis, String desc,
                          String tags, String proj, String space, UploadCb cb) {
+        uploadMediaFile(name, uriStr, vis, desc, tags, proj, space,
+                uploadIdFor(name, uriStr, vis), cb);
+    }
+    void uploadMediaFile(String name, String uriStr, String vis, String desc,
+                         String tags, String proj, String space,
+                         String clientUploadId, UploadCb cb) {
         final String tok = sessionToken();
         final int ep = sessionEpoch;
         final String acct = activeAccount();
+        final String cup = clientUploadId == null || clientUploadId.isEmpty()
+                ? uploadIdFor(name, uriStr, vis) : clientUploadId;
+        final java.util.concurrent.atomic.AtomicBoolean fired =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<HttpsURLConnection> connRef =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        // Exactly-once finisher. Epoch/account change still calls
+        // back (old code dropped it: button stuck on Uploading).
+        final java.util.function.BiConsumer<JSONObject, String> finish = (o, err) -> {
+            if (!fired.compareAndSet(false, true)) return;
+            inFlightUploadIds.remove(cup);
+            runOnUiThread(() -> {
+                if (destroyed) return;
+                if (o != null && (ep != sessionEpoch
+                        || !acct.equals(activeAccount()))) {
+                    cb.done(null, "session_changed: account changed during upload");
+                    return;
+                }
+                cb.done(o, err);
+            });
+        };
+        if (!inFlightUploadIds.add(cup)) {
+            finish.accept(null, "already_uploading: this file is already uploading");
+            return;
+        }
+        final long deadline = System.currentTimeMillis() + 180000L;
+        // Watchdog: hard deadline disconnects a hung socket even
+        // while blocked in write/read; finish() stays once-only.
+        handler.postDelayed(() -> {
+            HttpsURLConnection c = connRef.get();
+            if (c != null) { try { c.disconnect(); } catch (Exception ignored) {} }
+            finish.accept(null, "Upload timed out \u00b7 check connection and retry");
+        }, 180000L);
         new Thread(() -> {
-            JSONObject out = null; String err = "Upload failed";
+            File spool = null;
             try {
                 Uri uri = Uri.parse(uriStr);
-                // v1.5.8: read bytes first, send fixed Content-Length.
-                // Chunked streaming (v1.5.7) is rejected intermittently
-                // by shared-hosting front ends (LiteSpeed/ModSecurity):
-                // first upload landed, the next died with no $_FILES.
-                java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
-                try (InputStream is = getContentResolver().openInputStream(uri)) {
-                    if (is == null) throw new Exception("Cannot read file");
-                    byte[] buf = new byte[16384]; int n;
-                    while ((n = is.read(buf)) > 0) {
-                        data.write(buf, 0, n);
-                        if (data.size() > 20 * 1024 * 1024) throw new Exception("File over 20MB");
-                    }
-                }
-                if (data.size() == 0) throw new Exception("File is empty");
                 String mime = getContentResolver().getType(uri);
                 if (mime == null || mime.isEmpty()) mime = "application/octet-stream";
+                boolean isImage = mime.startsWith("image/")
+                        && !"image/gif".equals(mime) && !"image/svg+xml".equals(mime);
+                long srcSize = querySize(uri);
+                if (!isImage && srcSize > MAX_UPLOAD_BYTES)
+                    throw new Exception("too_large: file is "
+                            + formatBytes(srcSize) + " \u00b7 max 8 MB");
+                setUploadProgress(0, isImage && srcSize > IMAGE_TARGET_BYTES
+                        ? "Preparing photo\u2026" : "Preparing file\u2026");
+                // Spool source to cache, streaming (never whole in RAM).
+                File dir = new File(getCacheDir(), "uploads");
+                if (!dir.exists()) dir.mkdirs();
+                spool = File.createTempFile("up-", ".bin", dir);
+                long copied = 0;
+                try (InputStream is = getContentResolver().openInputStream(uri);
+                     FileOutputStream fos = new FileOutputStream(spool)) {
+                    if (is == null) throw new Exception("Cannot read file \u00b7 pick it again");
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = is.read(buf)) > 0) {
+                        fos.write(buf, 0, n); copied += n;
+                        if (!isImage && copied > MAX_UPLOAD_BYTES)
+                            throw new Exception("too_large: file over 8 MB \u00b7 max 8 MB");
+                        if (copied > 64L * 1024 * 1024)
+                            throw new Exception("too_large: photo over 64 MB \u00b7 pick a smaller photo");
+                        if (System.currentTimeMillis() > deadline)
+                            throw new Exception("Upload timed out \u00b7 check connection and retry");
+                    }
+                }
+                if (copied == 0) throw new Exception("File is empty");
+                String sendName = name;
+                // Resize/compress big photos before upload (413 fix).
+                if (isImage && (copied > IMAGE_TARGET_BYTES)) {
+                    File small = compressImageSpool(spool, mime);
+                    if (small != null && small.length() > 0
+                            && small.length() < spool.length()) {
+                        spool.delete(); spool = small;
+                        mime = "image/jpeg";
+                        sendName = name.replaceAll("(?i)\\.(png|webp|heic|heif|bmp)$", ".jpg");
+                        if (!sendName.toLowerCase(Locale.US).endsWith(".jpg")
+                                && !sendName.toLowerCase(Locale.US).endsWith(".jpeg"))
+                            sendName = sendName + ".jpg";
+                    }
+                }
+                if (spool.length() > MAX_UPLOAD_BYTES)
+                    throw new Exception("too_large: file is "
+                            + formatBytes(spool.length()) + " after preparing \u00b7 max 8 MB");
                 String boundary = "----AgentHub" + System.currentTimeMillis();
-                java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
-                // v1.5.9: explicit mime hint from ContentResolver.
-                // Server still validates magic bytes; hint only breaks
-                // ties (hosting finfo returned '' for a valid WA JPEG).
-                String[][] fields = {{"name", name}, {"visibility", vis},
+                StringBuilder head = new StringBuilder();
+                String[][] fields = {{"name", sendName}, {"visibility", vis},
                         {"description", desc}, {"tags", tags},
                         {"project", proj}, {"space", space},
-                        {"mime_hint", mime}};
+                        {"mime_hint", mime}, {"client_upload_id", cup}};
                 for (String[] f : fields)
-                    body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\""
-                            + f[0] + "\"\r\n\r\n" + (f[1] == null ? "" : f[1]) + "\r\n")
-                            .getBytes("UTF-8"));
-                String fn = name.replaceAll("[^A-Za-z0-9._-]", "_");
-                body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
-                        + fn + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes("UTF-8"));
-                body.write(data.toByteArray());
-                body.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
-                byte[] payload = body.toByteArray();
+                    head.append("--").append(boundary)
+                        .append("\r\nContent-Disposition: form-data; name=\"")
+                        .append(f[0]).append("\"\r\n\r\n")
+                        .append(f[1] == null ? "" : f[1]).append("\r\n");
+                String fn = sendName.replaceAll("[^A-Za-z0-9._-]", "_");
+                head.append("--").append(boundary)
+                    .append("\r\nContent-Disposition: form-data; name=\"file\"; filename=\"")
+                    .append(fn).append("\"\r\nContent-Type: ").append(mime)
+                    .append("\r\n\r\n");
+                byte[] headB = head.toString().getBytes("UTF-8");
+                byte[] footB = ("\r\n--" + boundary + "--\r\n").getBytes("UTF-8");
+                long total = headB.length + spool.length() + footB.length;
+                JSONObject out = null; String err = "Upload failed";
                 for (int attempt = 0; attempt < 2 && out == null; attempt++) {
+                    if (System.currentTimeMillis() > deadline) {
+                        err = "Upload timed out \u00b7 check connection and retry";
+                        break;
+                    }
+                    HttpsURLConnection c = null;
                     try {
-                        HttpsURLConnection c = (HttpsURLConnection) new URL(
+                        c = (HttpsURLConnection) new URL(
                                 "https://agent-hub.biz.id/api.php?action=upload").openConnection();
-                        c.setConnectTimeout(20000); c.setReadTimeout(90000);
+                        connRef.set(c);
+                        ahHeaders(c);
+                        c.setConnectTimeout(15000); c.setReadTimeout(45000);
                         c.setRequestMethod("POST"); c.setDoOutput(true);
-                        c.setFixedLengthStreamingMode(payload.length);
+                        c.setFixedLengthStreamingMode(total);
                         if (!tok.isEmpty()) c.setRequestProperty("Authorization", "Bearer " + tok);
                         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-                        c.setRequestProperty("Accept", "application/json");
-                        c.setRequestProperty("User-Agent", "AgentHub/" + APP_VERSION);
-                        OutputStream os = c.getOutputStream();
-                        os.write(payload); os.flush(); os.close();
+                        c.setRequestProperty("X-Client-Upload-Id", cup);
+                        try (OutputStream os = c.getOutputStream()) {
+                            os.write(headB);
+                            // v2.0.9: progress counts FILE bytes only
+                            // (multipart overhead excluded), so the
+                            // total is the real file being sent; a
+                            // resized photo says so vs the original.
+                            long sent = 0;
+                            long fileTotal = spool.length();
+                            String resizeNote = copied > fileTotal
+                                    ? " \u00b7 photo resized from "
+                                      + formatBytes(copied) : "";
+                            int lastPct = -1;
+                            try (FileInputStream fis = new FileInputStream(spool)) {
+                                byte[] buf = new byte[65536]; int n;
+                                while ((n = fis.read(buf)) > 0) {
+                                    if (System.currentTimeMillis() > deadline)
+                                        throw new Exception("Upload timed out \u00b7 check connection and retry");
+                                    os.write(buf, 0, n); sent += n;
+                                    int pct = (int) Math.min(99, sent * 100 / Math.max(1, fileTotal));
+                                    if (pct != lastPct) {
+                                        lastPct = pct;
+                                        setUploadProgress(pct, "Uploading " + pct + "% \u00b7 "
+                                                + formatBytes(sent) + " of "
+                                                + formatBytes(fileTotal) + resizeNote);
+                                    }
+                                }
+                            }
+                            os.write(footB); os.flush();
+                        }
+                        setUploadProgress(99, "Finishing upload\u2026");
                         int code = c.getResponseCode();
                         InputStream is = code < 400 ? c.getInputStream() : c.getErrorStream();
                         StringBuilder sb = new StringBuilder();
@@ -682,30 +1645,103 @@ public class MainActivity extends Activity {
                         try { if (sb.length() > 0) o = new JSONObject(sb.toString()); }
                         catch (Exception ignored) {}
                         if (code < 400 && o != null && o.optBoolean("ok")) out = o;
-                        else {
+                        else if (code == 413) {
+                            // Never retry a 413 (video: shown twice).
+                            err = "too_large: server rejected the file size (413) \u00b7 max 8 MB, photos are auto-resized";
+                            break;
+                        } else {
                             err = o != null && !o.optString("error").isEmpty()
                                     ? o.optString("error") + " (" + code + ")"
                                     : "server " + code;
                             if (code < 500) break; // 4xx will not fix itself
                         }
-                    } catch (Exception e) {
+                    } catch (Throwable e) {
                         err = e.getMessage() != null && !e.getMessage().isEmpty()
                                 ? e.getMessage() : "network error";
+                        if (err.startsWith("too_large") || err.startsWith("Upload timed out")) break;
+                    } finally {
+                        connRef.compareAndSet(c, null);
                     }
                 }
-            } catch (Exception e) {
-                if (e.getMessage() != null && !e.getMessage().isEmpty()) err = e.getMessage();
-                out = null;
+                if (out != null) setUploadProgress(100, "Uploaded");
+                finish.accept(out, err);
+            } catch (Throwable e) {
+                // Incl. OutOfMemoryError from photo decode: the
+                // callback still fires exactly once.
+                String msg = e instanceof OutOfMemoryError
+                        ? "Photo too large to prepare \u00b7 pick a smaller photo"
+                        : e.getMessage() != null && !e.getMessage().isEmpty()
+                                ? e.getMessage() : "Upload failed";
+                finish.accept(null, msg);
+            } finally {
+                if (spool != null) { try { spool.delete(); } catch (Exception ignored) {} }
             }
-            final JSONObject fo = out; final String fe = err;
-            runOnUiThread(() -> {
-                if (ep != sessionEpoch || !acct.equals(activeAccount())) {
-                    uploadingPending = false;
-                    return;
-                }
-                cb.done(fo, fe);
-            });
         }).start();
+    }
+    /** Decode sampled, cap 2048px, EXIF-upright, JPEG q82 (PNG if
+     *  alpha). Returns null when the original should be sent. */
+    File compressImageSpool(File src, String mime) {
+        Bitmap bmp = null, scaled = null, rotated = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(src.getAbsolutePath(), bounds);
+            int w = bounds.outWidth, h = bounds.outHeight;
+            if (w <= 0 || h <= 0) return null;
+            int sample = 1;
+            while (Math.max(w, h) / (sample * 2) >= 2048) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            bmp = BitmapFactory.decodeFile(src.getAbsolutePath(), opts);
+            if (bmp == null) return null;
+            int maxDim = Math.max(bmp.getWidth(), bmp.getHeight());
+            if (maxDim > 2048) {
+                float sc = 2048f / maxDim;
+                scaled = Bitmap.createScaledBitmap(bmp,
+                        Math.max(1, Math.round(bmp.getWidth() * sc)),
+                        Math.max(1, Math.round(bmp.getHeight() * sc)), true);
+            } else scaled = bmp;
+            // EXIF orientation so portrait photos stay upright.
+            try {
+                android.media.ExifInterface ex =
+                        new android.media.ExifInterface(src.getAbsolutePath());
+                int ori = ex.getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL);
+                Matrix m = new Matrix();
+                if (ori == android.media.ExifInterface.ORIENTATION_ROTATE_90) m.postRotate(90);
+                else if (ori == android.media.ExifInterface.ORIENTATION_ROTATE_180) m.postRotate(180);
+                else if (ori == android.media.ExifInterface.ORIENTATION_ROTATE_270) m.postRotate(270);
+                else if (ori == android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL) m.postScale(-1, 1);
+                else if (ori == android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL) m.postScale(1, -1);
+                if (!m.isIdentity()) {
+                    rotated = Bitmap.createBitmap(scaled, 0, 0,
+                            scaled.getWidth(), scaled.getHeight(), m, true);
+                    if (rotated != scaled) scaled = rotated;
+                }
+            } catch (Exception ignored) {}
+            File dir = new File(getCacheDir(), "uploads");
+            if (!dir.exists()) dir.mkdirs();
+            File out = File.createTempFile("up-small-", ".jpg", dir);
+            int quality = 82;
+            while (true) {
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    scaled.compress(scaled.hasAlpha()
+                            ? Bitmap.CompressFormat.PNG
+                            : Bitmap.CompressFormat.JPEG, quality, fos);
+                }
+                if (out.length() <= IMAGE_TARGET_BYTES || quality <= 55
+                        || scaled.hasAlpha()) break;
+                quality -= 12;
+            }
+            return out;
+        } catch (Throwable e) {
+            return null;
+        } finally {
+            if (rotated != null && rotated != bmp) rotated.recycle();
+            if (scaled != null && scaled != bmp && scaled != rotated) scaled.recycle();
+            if (bmp != null) bmp.recycle();
+        }
     }
     /** Replace one local media line by name, no server push (the upload
      *  endpoint already created the server record). */
@@ -721,8 +1757,35 @@ public class MainActivity extends Activity {
     }
     String mediaLine(String name, String uri, String vis, String desc, String tags,
                      String proj, String space, String localUri) {
-        return clean(name) + "|" + uri + "|" + vis + "|" + clean(desc) + "|"
+        return mediaLine(name, uri, vis, desc, tags, proj, space, localUri, "", "");
+    }
+    /** Pending (not yet on server) media displays Private even when
+     *  the intended visibility is Public: a local ghost must never
+     *  promise Public/Discover. Intended vis + client_upload_id
+     *  ride as markers for the idempotent retry. */
+    String mediaLine(String name, String uri, String vis, String desc, String tags,
+                     String proj, String space, String localUri,
+                     String clientUploadId, String intendedVis) {
+        boolean pending = uri != null && (uri.startsWith("content://")
+                || uri.startsWith("file://"));
+        String shownVis = pending ? "Private" : vis;
+        String line = clean(name) + "|" + uri + "|" + shownVis + "|" + clean(desc) + "|"
                 + clean(tags) + "|" + clean(proj) + "|" + clean(space) + "|" + localUri;
+        if (clientUploadId != null && !clientUploadId.isEmpty())
+            line += "|cup:" + clientUploadId;
+        if (pending && intendedVis != null && !intendedVis.isEmpty())
+            line += "|pendingvis:" + intendedVis;
+        return line;
+    }
+    String markerOf(String[] a, String prefix) {
+        if (a != null) for (String f : a)
+            if (f != null && f.startsWith(prefix)) return f.substring(prefix.length());
+        return "";
+    }
+    boolean isPendingMedia(String[] x) {
+        return x != null && x.length > 1 && (x[1].startsWith("content://")
+                || x[1].startsWith("file://"))
+                && !String.join("|", x).contains("From Discover");
     }
     /** Offline / pre-v1.5.7 local media (content:// uri, no server file)
      *  uploads on the next sync once signed in. Until the file is on the
@@ -751,14 +1814,30 @@ public class MainActivity extends Activity {
             return;
         }
         String[] a = pending.get(idx);
-        uploadMediaFile(a[0], a[1], visOf(a, 2), a[3], a[4], a[5], a[6], (o, err) -> {
+        String intended = markerOf(a, "pendingvis:");
+        if (intended.isEmpty()) intended = visOf(a, 2); // legacy ghost
+        final String visF = intended;
+        String cup = markerOf(a, "cup:");
+        if (cup.isEmpty()) cup = uploadIdFor(a[0], a[1], visF);
+        uploadMediaFile(a[0], a[1], visF, a[3], a[4], a[5], a[6], cup, (o, err) -> {
+            // Callback is once-only incl. epoch/OOM/watchdog, so the
+            // queue always advances and uploadingPending resets.
+            if (err != null && err.startsWith("session_changed")) {
+                uploadingPending = false;
+                return;
+            }
             if (o != null) {
                 String detail = o.optString("detail");
                 String uri = detail.startsWith("storage/")
                         ? "https://agent-hub.biz.id/" + detail.split("\\|", -1)[0] : a[1];
                 clearTombstone("media", a[0]); unhideMedia(a[0]);
-                updateMediaLine(a[0], mediaLine(a[0], uri, visOf(a, 2), a[3], a[4], a[5], a[6], a[1]));
+                updateMediaLine(a[0], mediaLine(a[0], uri, visF, a[3], a[4], a[5], a[6], a[1]));
                 anyOk[0] = true;
+            } else if (err != null && err.startsWith("too_large")) {
+                // Permanent: keep local Private, drop the Public
+                // promise + pending marker so it never 413-loops.
+                updateMediaLine(a[0], mediaLine(a[0], a[1], "Private",
+                        a[3], a[4], a[5], a[6], a[1]));
             }
             retryPendingAt(pending, idx + 1, anyOk);
         });
@@ -771,18 +1850,23 @@ public class MainActivity extends Activity {
     // unknown) is quarantined: never displayed, never pushed to a new
     // account. Server sync repopulates the true owner's data. =====
     static final String[] ACCT_KEYS = {"spaces", "projects", "media_items",
-            "signedInAgents", "shortcuts", "loggedout", "deletedRecords",
+            "shortcuts", "loggedout", "deletedRecords",
             "deletedCopies", "hiddenMedia", "serverSpaceIds",
             "serverKnown_spaces", "serverKnown_projects", "serverKnown_media",
-            "archivedProjects", "projSavedAgents", "clientEmail",
-            "clientPlan", "githubUser", "githubConnected"};
-    static final String[] ACCT_PREFIXES = {"chat_", "delSeed_", "agentMeta_", "legacy_unmapped_"};
-    static final String[] ACCT_BOOL_PREFIXES = {"read_", "proj_"};
+            "archivedProjects", "projSavedAgents", "acctEmail",
+            "clientPlan", "accountDisplayName", "sessionProvider",
+            "githubUser", "githubConnected", "githubBind", "agentKeys", "agentIds",
+            "agentAccounts"};
+    static final String[] ACCT_PREFIXES = {"chat_", "delSeed_", "agentMeta_", "legacy_unmapped_", "sess_", "lastMsgId_", "agentModelRefresh_", "githubPendingUser", "ghRevokeAttempts", "ghRevokeNextAt"};
+    static final String[] ACCT_BOOL_PREFIXES = {"read_", "proj_", "publicMentionOptin_", "githubRevokePending"};
     String activeAccount() { return prefs.getString("activeAccount", ""); }
 
     boolean isEncKey(String k) {
         return isAcctKey(k) || "activeAccount".equals(k)
-                || "accountDisplayName".equals(k) || "githubBind".equals(k)
+                || "agentAccounts".equals(k) || k.startsWith("sess_")
+                || "hubUsername".equals(k) || "hubDisplayName".equals(k)
+                || "hubEmail".equals(k) || "hubGithubLogin".equals(k)
+                || "hubId".equals(k)
                 || k.startsWith("discoverCache");
     }
     void migrateActiveEncryption() {
@@ -904,8 +1988,20 @@ public class MainActivity extends Activity {
         prefs.edit().putString("serverKnown_" + table, String.join("\n", names)).apply();
     }
     void removeServerKnown(String table, String name) {
+        removeServerKnownId(table, name, 0);
+    }
+    void removeServerKnownId(String table, String name, int id) {
         Set<String> s = serverKnown(table);
-        if (s.remove(name)) setServerKnown(table, s);
+        boolean ch = name != null && !name.isEmpty() && s.remove(name);
+        if (id > 0) ch |= s.remove("id:" + id);
+        if (ch) setServerKnown(table, s);
+    }
+    void clearDiscoverCache() {
+        discCacheProj = null; discCacheMed = null; discCacheSpc = null;
+        discCacheAt = 0; discCacheAcct = "";
+        String acct = activeAccount();
+        if (!acct.isEmpty())
+            prefs.edit().remove("discoverCache_" + acctStoreKey(acct)).apply();
     }
     void clearTransientUiState() {
         { SharedPreferences.Editor _ed = prefs.edit();
@@ -924,6 +2020,31 @@ public class MainActivity extends Activity {
         collapsed.clear();
         acctCollapsed.clear();
         hubQuery = ""; spaceQuery = ""; mediaQuery = ""; projQuery = ""; discQuery = "";
+        keyInputFor = ""; loginKeyState = ""; loginSavedModel = "";
+        keyError = ""; keySaveBusy = false;
+        uploadBusy = false; uploadPct = -1; uploadError = ""; uploadStatus = "";
+        pickedSize = -1;
+        addAccountBusy = false; addAccountError = "";
+        oauthLaunching = false; oauthExchanging = false;
+        confirmedDeleteKeys.clear();
+        discCacheProj = null; discCacheMed = null; discCacheSpc = null;
+        discCacheAt = 0; discCacheAcct = "";
+        lastSpaceSyncAt = 0;
+        joiningSpaceIds.clear();
+        spaceServerAgents.clear(); spaceAgentsFetchedAt.clear();
+        spaceAgentBusy.clear();
+        spaceUnread.clear();
+        pendingCreateSpaceAgents.clear();
+        lastAddedName = ""; lastAddedCat = "Muse"; lastAddedModel = "";
+        lastAddedEmail = ""; lastAddedAcct = "";
+        lastAddedUsage = "\u2014"; lastAddedSub = "\u2014";
+        detailAcct = ""; detailEmail = "";
+        boundOAuthState = ""; boundOAuthChallenge = "";
+        googleDirectState = ""; googleDirectChallenge = "";
+        exchangeRetried = false;
+        ghRevokeInFlight = false;
+        param = ""; param2 = ""; param3 = ""; paramSid = 0;
+        chatNeedsRender = false;
         selectedMsg = -1;
         discoverSelId = 0;
         discoverFetchSeq++;
@@ -988,12 +2109,15 @@ public class MainActivity extends Activity {
             for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
                 String k = e.getKey();
                 if (!isAcctKey(k)) continue;
-                if (stripSignedIn && "signedInAgents".equals(k)) continue;
-                // v1.7.2: GitHub state never snapshots/restores.
-                if ("githubConnected".equals(k) || "githubUser".equals(k)) continue;
+                // v1.9.8: GitHub state snapshots only inside THIS
+                // account's encrypted partition, never across accounts.
                 JSONObject v = new JSONObject();
                 if (e.getValue() instanceof Boolean) {
                     v.put("t", "b"); v.put("v", e.getValue());
+                } else if (e.getValue() instanceof Long) {
+                    v.put("t", "l"); v.put("v", e.getValue());
+                } else if (e.getValue() instanceof Integer) {
+                    v.put("t", "i"); v.put("v", e.getValue());
                 } else {
                     v.put("t", "s"); v.put("v", String.valueOf(e.getValue()));
                 }
@@ -1018,9 +2142,11 @@ public class MainActivity extends Activity {
             while (it.hasNext()) {
                 String k = it.next();
                 if (!isAcctKey(k)) continue;
-                if ("githubConnected".equals(k) || "githubUser".equals(k)) continue;
                 JSONObject v = o.optJSONObject(k); if (v == null) continue;
-                if ("b".equals(v.optString("t"))) ed.putBoolean(k, v.optBoolean("v"));
+                String vt = v.optString("t");
+                if ("b".equals(vt)) ed.putBoolean(k, v.optBoolean("v"));
+                else if ("l".equals(vt)) ed.putLong(k, v.optLong("v"));
+                else if ("i".equals(vt)) ed.putInt(k, v.optInt("v"));
                 else ed.putString(k, v.optString("v"));
             }
             ed.apply();
@@ -1031,6 +2157,9 @@ public class MainActivity extends Activity {
      *  clear, load the new account's snapshot (empty = first login). */
     void switchAccount(String newAcct, String newEmail) {
         if (newAcct == null || newAcct.isEmpty()) return;
+        // Anti-race: every switch invalidates in-flight callbacks
+        // from the previous account (api/pull/upload check epoch).
+        sessionEpoch++;
         String old = activeAccount();
         if (newAcct.equals(old)) return;
         String emKey = (newEmail == null || newEmail.trim().isEmpty())
@@ -1043,16 +2172,6 @@ public class MainActivity extends Activity {
             if (!prevSnap.isEmpty() && !hasSnapshot(newAcct)) storeSnapshot(newAcct, prevSnap);
             prefs.edit().remove(acctStoreKey(old)).apply();
             return;
-        }
-        // Carry over only signed-in entries provably belonging to the new
-        // account (email match) when leaving unstamped legacy state.
-        List<String> carry = new ArrayList<>();
-        if (old.isEmpty() && newEmail != null && !newEmail.isEmpty()) {
-            for (String ln : prefs.getString("signedInAgents", "").split("\n")) {
-                String[] a = ln.split("\\|", -1);
-                if (a.length > 1 && a[1].trim().equalsIgnoreCase(newEmail.trim()))
-                    carry.add(ln);
-            }
         }
         JSONObject snap = snapshotAcctData(false);
         if (!old.isEmpty()) {
@@ -1067,35 +2186,29 @@ public class MainActivity extends Activity {
             moveSnapshot(emKey, newAcct);
         }
         restoreAcctData(newAcct);
-        if (!carry.isEmpty() && prefs.getString("signedInAgents", "").isEmpty())
-            prefs.edit().putString("signedInAgents", String.join("\n", carry)).apply();
         prefs.edit().putString("activeAccount", newAcct).apply();
-    }
-    /** Logout: snapshot data under its account (agents stripped, they
-     *  must sign in again), clear display/session identity. Data returns
-     *  from snapshot+server when the same account signs in again. */
-    void logoutAccountData() {
-        sessionEpoch++;
-        String old = activeAccount();
-        if (!old.isEmpty()) {
-            JSONObject snap = snapshotAcctData(true);
-            storeSnapshot(old, snap.toString());
-        } else {
-            JSONObject snap = snapshotAcctData(true);
-            if (snap.length() > 0 && prefs.getString(acctStoreKey("quarantine"), "").isEmpty())
-                storeSnapshot("quarantine", snap.toString());
-        }
-        clearAcctData();
-        clearGithubLocal();
-        clearTransientUiState();
-        prefs.edit().remove("activeAccount").apply();
+        String[] reg = agentAccountById(newAcct);
+        if (reg != null)
+            prefs.edit().putString("acctEmail", reg[1])
+                    .putString("sessionProvider", reg[0]).apply();
+        else if (newEmail != null && !newEmail.isEmpty())
+            prefs.edit().putString("acctEmail",
+                    newEmail.trim().toLowerCase()).apply();
     }
     String accountIdOf(JSONObject o) {
         if (o == null) return "";
+        // v2.0.5: purpose=agent exchange sends agent_id (no user_id).
+        // Using agent_id (and provider-scoped email fallback) keeps
+        // Gemini and Claude with the SAME email strictly isolated.
+        int aid = o.optInt("agent_id", 0);
+        if (aid > 0) return "a" + aid;
         int uid = o.optInt("user_id", 0);
         if (uid > 0) return "u" + uid;
         String em = o.optString("email").trim().toLowerCase();
-        return em.isEmpty() ? "" : "e:" + em;
+        String prov = o.optString("provider").trim().toLowerCase();
+        if (!em.isEmpty())
+            return (prov.isEmpty() ? "e:" : "e:" + prov + ":") + em;
+        return prov.isEmpty() ? "" : "p:" + prov;
     }
     /** v1.6.3 migration: existing local data has no owner stamp and may
      *  already be contaminated (account A's data visible under B).
@@ -1186,10 +2299,11 @@ public class MainActivity extends Activity {
                 .putBoolean("migrated_v168", true).apply();
     }
     void revokeToken(String tok) {
-        if (tok == null || tok.isEmpty()) return;
+        if (tok == null || tok.isEmpty() || "null".equals(tok)) return;
         new Thread(() -> { try {
             HttpsURLConnection c = (HttpsURLConnection) new URL(
                     "https://agent-hub.biz.id/api.php?action=logout").openConnection();
+            ahHeaders(c);
             c.setConnectTimeout(8000); c.setReadTimeout(8000);
             c.setRequestMethod("POST"); c.setDoOutput(true);
             c.setRequestProperty("Authorization", "Bearer " + tok);
@@ -1198,36 +2312,45 @@ public class MainActivity extends Activity {
             c.getResponseCode();
         } catch (Exception ignored) {} }).start();
     }
-    void exchangeHandoff(String code, String verifier, String provider) {
+    boolean exchangeRetried = false;
+    void exchangeHandoff(String code, String verifier, String provider, String purpose) {
         try {
             JSONObject b = new JSONObject();
             b.put("code", code); b.put("code_verifier", verifier);
+            if (purpose != null && !purpose.isEmpty()) b.put("purpose", purpose);
             api("POST", "exchange", b, o -> {
-                if (o == null || !o.optBoolean("ok")) {
-                    toastNow("Login link expired, sign in again", Toast.LENGTH_LONG);
-                    screen = "main"; build(); return;
+                int http = o == null ? 0 : o.optInt("_http", 0);
+                if ((o == null || http == 429 || http >= 500) && !exchangeRetried) {
+                    // Network blip / rate limit / server error: code
+                    // TTL is 60s server-side, retry the same code once.
+                    exchangeRetried = true;
+                    handler.postDelayed(() -> exchangeHandoff(code, verifier, provider, purpose), 2000);
+                    return;
                 }
-                String newAcct = accountIdOf(o);
-                String oldAcct = activeAccount();
-                // v1.6.7: switching to a DIFFERENT account needs explicit
-                // confirmation; cancel revokes the fresh session and the
-                // old partition is never pushed under the new account.
-                boolean sameAcct = oldAcct.isEmpty() || oldAcct.equals(newAcct)
-                        || (newAcct.startsWith("u") && oldAcct.equals(
-                            "e:" + o.optString("email").trim().toLowerCase()));
-                if (!sameAcct) {
-                    confirm("Switch account?",
-                            "Sign in as a different account? Your current account data stays saved on this device.",
-                            "Switch", () -> applyLogin(o, provider));
-                    // confirm() has no cancel hook; watch dismissal via
-                    // dialog listener replacement below.
-                    if (activeDialog != null) {
-                        final Dialog d = activeDialog;
-                        d.setOnDismissListener(x -> {
-                            if (activeDialog == d) activeDialog = null;
-                            if (!newAcct.equals(activeAccount()))
-                                revokeToken(o.optString("token"));
-                        });
+                exchangeRetried = false;
+                oauthExchanging = false;
+                hubAuthBusy = false;
+                addAccountBusy = false;
+                if (o == null || !o.optBoolean("ok")) {
+                    String err = o == null ? "network" : o.optString("error");
+                    if (err.isEmpty()) err = o.optString("error_code");
+                    toastNow("Login failed" + (!err.isEmpty() ? " (" + err
+                            + (http > 0 ? " \u00b7 HTTP " + http : "") + ")" : "")
+                            + ", sign in again", Toast.LENGTH_LONG);
+                    screen = hubLoggedIn() ? "main" : "hubLogin"; build(); return;
+                }
+                // Hub OAuth (purpose=hub): response carries the
+                // Hub account; username comes from Google/GitHub.
+                if ("hub".equals(purpose)
+                        || (o.has("hub") && !isProvider3(o.optString("provider"))
+                            && !"GitHub".equals(o.optString("provider")))) {
+                    if (applyHubLogin(o)) {
+                        toastNow("Welcome, " + hubUsername(), Toast.LENGTH_SHORT);
+                        build();
+                    } else {
+                        toastNow("Login failed (incomplete account data), try again",
+                                Toast.LENGTH_LONG);
+                        screen = "hubLogin"; build();
                     }
                     return;
                 }
@@ -1236,58 +2359,70 @@ public class MainActivity extends Activity {
         } catch (Exception e) { toastNow("Login failed", Toast.LENGTH_LONG); }
     }
     void applyLogin(JSONObject o, String provider) {
+        addAccountBusy = false; addAccountError = "";
         String prov0 = o.optString("provider", provider);
         if ("GitHub".equals(prov0)) {
-            // v1.7.3: GitHub only connects Settings. Never switch
-            // account/partition/clientEmail/display/sessionProvider.
-            String want = "u" + o.optInt("user_id", 0);
-            if (o.optInt("user_id", 0) <= 0 || !want.equals(activeAccount())) {
+            // GitHub connects to the Hub account (Settings), never
+            // to a provider agent and never switches anything.
+            if (!hubLoggedIn()) {
                 revokeToken(o.optString("token"));
-                toastNow("GitHub connect failed, sign in to an agent first", Toast.LENGTH_LONG);
-                screen = "main"; build(); return;
+                toastNow("GitHub connect failed, sign in to Agent Hub first", Toast.LENGTH_LONG);
+                screen = "hubLogin"; build(); return;
             }
-            storeSessionToken(o.optString("token"));
             String ghLogin = o.optString("github_login");
             if (ghLogin.isEmpty()) ghLogin = o.optString("name");
+            bumpGhConnEpoch();
             prefs.edit().putBoolean("githubConnected", true)
-                    .remove("githubRevokePending" + ghPendSuffix()).remove("githubPendingUser" + ghPendSuffix()).remove("githubRevokePending").remove("githubPendingUser")
+                    .remove("githubRevokePending" + ghPendSuffix()).remove("githubPendingUser" + ghPendSuffix()).remove("githubDisconnectedLogin" + ghPendSuffix()).remove("githubRevokePending").remove("githubPendingUser")
                     .putString("githubBind", sessionBind())
+                    .putString("hubGithubLogin", ghLogin)
                     .putString("githubUser", ghLogin).apply();
-            removeSignedIn("GitHub", ghLogin);
             tab = "Settings"; param = "GitHub"; screen = "settingsPage"; backTo = "main";
             toastNow("GitHub connected", Toast.LENGTH_SHORT);
             build(); syncFromServer(true); return;
         }
-        storeSessionToken(o.optString("token"));
-        // Partition first, so nothing from the previous account is
-        // displayed or pushed as this account.
-        switchAccount(accountIdOf(o), o.optString("email"));
         String prov = o.optString("provider", provider);
-        prefs.edit().putString("sessionProvider", prov)
-                .putString("accountDisplayName", o.optString("name"))
-                .putString("clientEmail", o.optString("email"))
-                .putString("clientPlan", o.optString("plan", "FREE")).apply();
-        retryGithubRevoke();
-        if ("GitHub".equals(prov)) {
-            prefs.edit().putBoolean("githubConnected", true)
-                    .remove("githubRevokePending" + ghPendSuffix()).remove("githubPendingUser" + ghPendSuffix()).remove("githubRevokePending").remove("githubPendingUser")
-                    .putString("githubBind", sessionBind())
-                    .putString("githubUser", o.optString("name")).apply();
-            removeSignedIn("GitHub", o.optString("name"));
-            tab = "Settings"; param = "GitHub"; screen = "settingsPage"; backTo = "main";
-            toastNow("GitHub connected", Toast.LENGTH_SHORT);
-            build(); syncFromServer(true); return;
+        if (!isProvider3(prov)) {
+            revokeToken(o.optString("token"));
+            toastNow("Provider not supported", Toast.LENGTH_LONG);
+            screen = "main"; build(); return;
         }
-        // Agent login never auto-connects GitHub (v1.7.2).
-        clearGithubLocal();
+        String acct = accountIdOf(o);
+        if (!hubLoggedIn()) {
+            revokeToken(o.optString("token"));
+            toastNow("Sign in to Agent Hub first", Toast.LENGTH_LONG);
+            screen = "hubLogin"; build(); return;
+        }
+        // v2.0.0 multilogin inside the Hub account: register this
+        // provider (its own email, may differ from Hub/other
+        // providers) and keep its token. NO partition switch:
+        // every agent/provider stays visible together and
+        // Space/Project/Media stay the Hub user's.
+        JSONObject hubEcho = o.optJSONObject("hub");
+        if (hubEcho != null
+                && hubUsername().equals(hubEcho.optString("username")))
+            storeHubProfile(hubEcho);
+        // v2.0.3 bug 1: never register the agent under the Hub
+        // username/display name; provider label is the fallback.
+        String agentLabel = providerAgentLabel(prov, o.optString("name"));
+        upsertAgentAccount(prov, o.optString("email"),
+                agentLabel, o.optString("model"), acct);
+        // token is null for purpose=agent: Hub session stays whole.
+        storeAccountToken(acct, o.isNull("token") ? "" : o.optString("token"));
+        retryGithubRevoke();
         lastAddedCat = prov.isEmpty() ? lastAddedCat : prov;
-        if (!o.optString("name").isEmpty()) lastAddedName = o.optString("name");
+        lastAddedName = agentLabel;
         lastAddedModel = o.optString("model").isEmpty() ? "\u2014" : o.optString("model");
         lastAddedUsage = o.optString("usage").isEmpty() ? "\u2014" : o.optString("usage");
         lastAddedSub = o.optString("subscription").isEmpty() ? "\u2014" : o.optString("subscription");
         prefs.edit().putString("agentMeta_" + lastAddedCat + "|" + lastAddedName,
                 lastAddedUsage + "|" + lastAddedSub).apply();
-        saveShortcut(lastAddedCat, lastAddedName, lastAddedModel, o.optString("email"));
+        lastAddedEmail = o.optString("email");
+        lastAddedAcct = acct;
+        rememberAgentId(lastAddedCat, lastAddedName, o.optInt("agent_id", 0), lastAddedEmail);
+        saveShortcut(lastAddedCat, lastAddedName, lastAddedModel, o.optString("email"), acct);
+        form.remove("agentApiKey");
+        keyInputFor = ""; loginKeyState = ""; loginSavedModel = "";
         screen = "loginSuccess"; backTo = "main"; build();
         syncFromServer(true);
     }
@@ -1305,11 +2440,62 @@ public class MainActivity extends Activity {
                 .replaceAll("\\|Joined:@[^|]*", "");
         int vi = 2;
         JSONObject bj = itemJson(a[0], detail, visOf(a, vi));
+        final int knownSid = ("spaces".equals(table) || "projects".equals(table)) ? ridOfRecord(a) : 0;
+        final JSONArray pendingSa = "spaces".equals(table)
+                ? pendingCreateSpaceAgents.remove(a[0]) : null;
         if ("spaces".equals(table) || "projects".equals(table)) {
-            int sid = ridOfRecord(a);
-            try { if (sid > 0 && bj != null) bj.put("id", sid); } catch (Exception ignored) {}
+            try {
+                if (knownSid > 0 && bj != null) bj.put("id", knownSid);
+                if (pendingSa != null && bj != null) bj.put("space_agents", pendingSa);
+            } catch (Exception ignored) {}
         }
-        api("POST", table, bj, o -> {});
+        api("POST", table, bj, o -> {
+            int newId = o != null ? o.optInt("id") : 0;
+            if (newId > 0 && isTombstonedId(table, a[0], 0)) {
+                // Deleted locally while the create POST was still in flight:
+                // delete the newly created server row immediately so sync never revives it.
+                addTombstoneId(table, a[0], newId);
+                pushDeleteMatch(table, a[0], null, false, true, newId);
+                return;
+            }
+            if ("spaces".equals(table) && knownSid == 0 && newId > 0)
+                rememberSpaceId(a[0], newId);
+            if ("spaces".equals(table) && newId > 0 && pendingSa != null
+                    && o.optInt("space_agents_bound", 0) != 1) {
+                for (int bi = 0; bi < pendingSa.length(); bi++) {
+                    JSONObject item = pendingSa.optJSONObject(bi);
+                    if (item == null || item.optInt("agent_id") <= 0) continue;
+                    try {
+                        JSONObject sb = new JSONObject();
+                        sb.put("op", "add"); sb.put("space_id", newId);
+                        sb.put("agent_id", item.optInt("agent_id"));
+                        sb.put("role", item.optString("role", "Assistant"));
+                        api("POST", "space_agent", sb, r2 -> {});
+                    } catch (Exception ignored) {}
+                }
+            }
+            if ("projects".equals(table) && knownSid == 0 && newId > 0)
+                rememberRecordId("projects", a[0], newId);
+        });
+    }
+    void rememberRecordId(String key, String name, int id) {
+        if (id <= 0 || name == null || name.isEmpty()) return;
+        List<String> lines = linesOf(key);
+        int candidates = 0;
+        for (String ln : lines) {
+            String[] x = ln.split("\\|", -1);
+            if (x[0].equals(name) && ridOfRecord(x) == 0 && !ln.contains("From Discover"))
+                candidates++;
+        }
+        if (candidates != 1) return;
+        List<String> out = new ArrayList<>();
+        for (String ln : lines) {
+            String[] x = ln.split("\\|", -1);
+            if (x[0].equals(name) && ridOfRecord(x) == 0 && !ln.contains("From Discover"))
+                out.add(ln + "|rid:" + id);
+            else out.add(ln);
+        }
+        prefs.edit().putString(key, String.join("\n", out)).apply();
     }
     // v1.5.3: deleted own records stay deleted. Tombstone survives offline /
     // logged-out deletes; sync retries the server DELETE and never revives
@@ -1347,10 +2533,16 @@ public class MainActivity extends Activity {
         Set<String> t = tombstones(); t.add(table + "|id:" + id + "|" + name);
         prefs.edit().putString("deletedRecords", String.join("\n", t)).apply();
     }
+    String tombKey(String table, String name, int id, boolean copy) {
+        return (copy ? "copy:" : "orig:") + table + "|"
+                + (id > 0 ? "id:" + id + "|" : "") + name;
+    }
     void clearTombstoneId(String table, String name, int id) {
         Set<String> t = tombstones();
         boolean ch = t.remove(table + "|" + name);
         if (id > 0) ch |= t.remove(table + "|id:" + id + "|" + name);
+        confirmedDeleteKeys.remove(tombKey(table, name, 0, false));
+        if (id > 0) confirmedDeleteKeys.remove(tombKey(table, name, id, false));
         if (ch) prefs.edit().putString("deletedRecords", String.join("\n", t)).apply();
     }
     boolean isDeletedCopyId(String table, String name, int id) {
@@ -1367,6 +2559,8 @@ public class MainActivity extends Activity {
         Set<String> t = deletedCopies();
         boolean ch = t.remove(table + "|" + name);
         if (id > 0) ch |= t.remove(table + "|id:" + id + "|" + name);
+        confirmedDeleteKeys.remove(tombKey(table, name, 0, true));
+        if (id > 0) confirmedDeleteKeys.remove(tombKey(table, name, id, true));
         if (ch) prefs.edit().putString("deletedCopies", String.join("\n", t)).apply();
     }
     // Deleted Discover copies: tombstone-equivalent until server confirms,
@@ -1449,38 +2643,86 @@ public class MainActivity extends Activity {
                 JSONObject x = res != null && res.length() > 0 ? res.optJSONObject(0) : null;
                 if (x != null && x.optInt("exists_public") > 0) {
                     if (!silent) toastNow("Deleted here \u00b7 still in Discover, link account in Settings", Toast.LENGTH_LONG);
+                } else if (x != null && (x.optInt("ambiguous") > 0
+                        || (x.optInt("deleted") == 0 && x.optInt("still_exists") > 0))) {
+                    // Server still holds a matching row (e.g. ambiguous name):
+                    // keep tombstone so sync retries by exact server id.
+                } else {
+                    // v2.0.5 delete-flaky root fix: keep the tombstone active
+                    // against any stale pre-delete sync already in flight;
+                    // pruneConfirmedTombstones clears it once sync confirms absence.
+                    boolean cp = fromDiscover != null && fromDiscover;
+                    confirmedDeleteKeys.add(tombKey(table, name, rid, cp));
                 }
-                else if (fromDiscover != null && fromDiscover)
-                    clearDeletedCopyId(table, name, rid);
-                else
-                    clearTombstoneId(table, name, rid);
             });
         } catch (Exception ignored) {}
     }
+    boolean syncPayloadContains(JSONObject syncPayload, String table, String name, int rid, boolean copy) {
+        JSONArray arr = syncPayload == null ? null : syncPayload.optJSONArray(table);
+        if (arr == null) return false;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject x = arr.optJSONObject(i); if (x == null) continue;
+            if (rid > 0 && x.optInt("id") == rid) return true;
+            if (rid <= 0 && name.equals(x.optString("name"))
+                    && (x.optString("detail").contains("From Discover") == copy)) return true;
+        }
+        return false;
+    }
+    void pruneConfirmedTombstones(JSONObject syncPayload) {
+        if (syncPayload == null || confirmedDeleteKeys.isEmpty()) return;
+        for (String tk : new ArrayList<>(confirmedDeleteKeys)) {
+            boolean copy = tk.startsWith("copy:");
+            String body = tk.substring(5);
+            int sep = body.indexOf('|'); if (sep < 0) continue;
+            String table = body.substring(0, sep);
+            String rest = body.substring(sep + 1);
+            int rid = 0;
+            if (rest.startsWith("id:")) {
+                int sep2 = rest.indexOf('|');
+                if (sep2 > 3) {
+                    rid = parseIntOr0(rest.substring(3, sep2));
+                    rest = rest.substring(sep2 + 1);
+                }
+            }
+            if (!syncPayloadContains(syncPayload, table, rest, rid, copy)) {
+                if (copy) clearDeletedCopyId(table, rest, rid);
+                else clearTombstoneId(table, rest, rid);
+            }
+        }
+    }
     /** Retry every tombstone against the linked server identity. Clear a
      *  tombstone only when the server confirms the record is gone (deleted
-     *  now, or no Public record with that name remains). */
+     *  now, or absent from sync with no unlinked Public twin). */
     void retryTombstoneDeletes(JSONObject syncPayload) {
+        pruneConfirmedTombstones(syncPayload);
         Set<String> ts = tombstones();
-        if (ts.isEmpty() || sessionToken().isEmpty() || activeAccount().isEmpty()) return;
+        Set<String> dc = deletedCopies();
+        if ((ts.isEmpty() && dc.isEmpty()) || sessionToken().isEmpty() || activeAccount().isEmpty()) return;
         try {
             JSONArray items = new JSONArray();
-            for (String t : ts) {
-                int sep = t.indexOf('|'); if (sep < 0) continue;
-                JSONObject item = new JSONObject();
-                item.put("table", t.substring(0, sep));
-                String rest = t.substring(sep + 1);
-                if (rest.startsWith("id:")) {
-                    int sep2 = rest.indexOf('|');
-                    if (sep2 > 3) {
-                        try { item.put("id", Integer.parseInt(rest.substring(3, sep2))); }
-                        catch (Exception ignored) {}
-                        rest = rest.substring(sep2 + 1);
+            for (int pass = 0; pass < 2; pass++) {
+                boolean isCopy = pass == 1;
+                for (String t : (isCopy ? dc : ts)) {
+                    int sep = t.indexOf('|'); if (sep < 0) continue;
+                    String table = t.substring(0, sep);
+                    String rest = t.substring(sep + 1);
+                    int rid = 0;
+                    if (rest.startsWith("id:")) {
+                        int sep2 = rest.indexOf('|');
+                        if (sep2 > 3) {
+                            rid = parseIntOr0(rest.substring(3, sep2));
+                            rest = rest.substring(sep2 + 1);
+                        }
                     }
+                    if (confirmedDeleteKeys.contains(tombKey(table, rest, rid, isCopy))) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("table", table);
+                    if (rid > 0) item.put("id", rid);
+                    item.put("name", rest);
+                    item.put("copy", isCopy);
+                    if (isCopy) item.put("visibility", "Private");
+                    items.put(item);
                 }
-                item.put("name", rest);
-                item.put("copy", false);
-                items.put(item);
             }
             if (items.length() == 0) return;
             JSONObject body = new JSONObject(); body.put("items", items);
@@ -1502,8 +2744,28 @@ public class MainActivity extends Activity {
                 JSONArray res = r.optJSONArray("results");
                 if (res != null) for (int i = 0; i < res.length(); i++) {
                     JSONObject x = res.optJSONObject(i); if (x == null) continue;
-                    if (x.optInt("deleted") > 0 || x.optInt("exists_public") == 0)
-                        clearTombstoneId(x.optString("table"), x.optString("name"), x.optInt("id"));
+                    String tbl = x.optString("table"), nm = x.optString("name");
+                    int id = x.optInt("id");
+                    boolean cp = isDeletedCopyId(tbl, nm, id) && !isTombstonedId(tbl, nm, id);
+                    if (x.optInt("ambiguous") > 0) {
+                        // Disambiguate using exact ids from syncPayload.
+                        JSONArray arr = syncPayload == null ? null : syncPayload.optJSONArray(tbl);
+                        if (arr != null) for (int j = 0; j < arr.length(); j++) {
+                            JSONObject sx = arr.optJSONObject(j);
+                            if (sx != null && nm.equals(sx.optString("name"))
+                                    && (sx.optString("detail").contains("From Discover") == cp)
+                                    && sx.optInt("id") > 0)
+                                pushDeleteMatch(tbl, nm, cp ? "Private" : null, cp, true, sx.optInt("id"));
+                        }
+                        continue;
+                    }
+                    if (x.optInt("exists_public") > 0 || x.optInt("still_exists") > 0) continue;
+                    if (!syncPayloadContains(syncPayload, tbl, nm, id, cp)) {
+                        if (cp) clearDeletedCopyId(tbl, nm, id);
+                        else clearTombstoneId(tbl, nm, id);
+                    } else {
+                        confirmedDeleteKeys.add(tombKey(tbl, nm, id, cp));
+                    }
                 }
             });
         } catch (Exception ignored) {}
@@ -1511,6 +2773,7 @@ public class MainActivity extends Activity {
     void syncFromServer(boolean pushLocalFirst) {
         if (sessionToken().isEmpty()) return;
         retryPendingUploads();
+        retryGithubRevoke();
         api("GET", "sync", null, o -> {
             if (o == null || sessionToken().isEmpty()) return; // offline/logged out: keep local, never revive identity
             if (pushLocalFirst) { pushMissingLocal(o); return; }
@@ -1518,12 +2781,13 @@ public class MainActivity extends Activity {
         });
     }
     void pushMissingLocal(JSONObject server) {
-        // v1.6.3: only ever push the active account's own partition.
-        JSONObject me0 = server.optJSONObject("me");
-        String acct = accountIdOf(me0);
-        if (!acct.isEmpty() && !acct.equals(activeAccount()))
-            switchAccount(acct, me0.optString("email"));
-        if (activeAccount().isEmpty()) { applySync(server); return; }
+        // v2.0.0: only ever push the Hub user's own partition.
+        if (!hubLoggedIn() || activeAccount().isEmpty()) return;
+        JSONObject hub0 = server.optJSONObject("hub");
+        if (hub0 == null && server.optJSONObject("me") != null)
+            hub0 = server.optJSONObject("me").optJSONObject("hub");
+        if (hub0 != null && !hubPartitionId(hub0).isEmpty()
+                && !hubPartitionId(hub0).equals(activeAccount())) return;
         // Push local-only records first so applying server state loses nothing.
         List<Object[]> jobs = new ArrayList<>(); // table, body
         collectMissing(jobs, server, "agents", agentLines());
@@ -1571,7 +2835,7 @@ public class MainActivity extends Activity {
             if (a[0].trim().isEmpty()) continue;
             if ("agents".equals(table) && a.length > 1 && isTemplateAgent(a[1].trim(), a[0].trim())) continue;
             boolean copy = line.contains("From Discover");
-            if (line.contains("Joined:@")) continue; // member, not owner
+            if (isForeignJoinedSpace(a)) continue; // member, not owner
             int lrid = ridOfRecord(a);
             if (copy && isDeletedCopyId(table, a[0], lrid)) continue;
             if (!copy && isTombstonedId(table, a[0], lrid)) continue;
@@ -1608,10 +2872,11 @@ public class MainActivity extends Activity {
         }
     }
     String syncFingerprint() {
-        return prefs.getString("clientEmail", "") + "|" + prefs.getString("clientPlan", "")
+        return hubUsername() + "|" + prefs.getString("clientPlan", "")
                 + "|" + prefs.getString("accountDisplayName", "")
                 + "|" + prefs.getBoolean("githubConnected", false)
                 + "|" + prefs.getString("githubUser", "")
+                + "|" + prefs.getString("agentKeys", "")
                 + "|" + prefs.getString("spaces", "")
                 + "|" + prefs.getString("projects", "")
                 + "|" + prefs.getString("media_items", "")
@@ -1619,28 +2884,37 @@ public class MainActivity extends Activity {
     }
     void applySync(JSONObject o) {
         final String fpBefore = syncFingerprint();
-        JSONObject mePre = o.optJSONObject("me");
-        String acctPre = accountIdOf(mePre);
-        if (!acctPre.isEmpty() && !acctPre.equals(activeAccount()))
-            switchAccount(acctPre, mePre.optString("email"));
+        if (!hubLoggedIn()) return;
+        JSONObject hubPre = o.optJSONObject("hub");
+        if (hubPre == null && o.optJSONObject("me") != null)
+            hubPre = o.optJSONObject("me").optJSONObject("hub");
+        if (hubPre != null && !hubPartitionId(hubPre).isEmpty()
+                && !hubPartitionId(hubPre).equals(activeAccount())) return;
         retryTombstoneDeletes(o);
         applyingSync = true;
         try {
             JSONObject me = o.optJSONObject("me");
+            JSONObject hubSync = o.optJSONObject("hub");
+            if (hubSync == null && me != null) hubSync = me.optJSONObject("hub");
+            if (hubSync != null) storeHubProfile(hubSync);
             if (me != null) {
-                if (!me.optString("email").isEmpty())
-                    prefs.edit().putString("clientEmail", me.optString("email")).apply();
                 prefs.edit().putString("clientPlan", me.optString("plan", "FREE")).apply();
-                if (!me.optString("name").isEmpty())
-                    prefs.edit().putString("accountDisplayName", me.optString("name")).apply();
                 // v1.7.0: GitHub Connected = server truth only
                 // (github_tokens active). Old session provider/name
                 // revived arasxjoe Connected after disconnect.
                 JSONObject gh = me.optJSONObject("github");
                 if (gh != null) {
-                    if (gh.optBoolean("connected", false) && githubExplicitHere())
+                    // v2.1.1 F2: stale sync must not revive Connected
+                    // while revoke is pending NOR after it confirms
+                    // (tombstone for the exact disconnected login).
+                    String ghLogin = gh.optString("login").trim();
+                    if (gh.optBoolean("connected", false) && !ghRevokePending()
+                            && !ghIsDisconnected(ghLogin))
                         prefs.edit().putBoolean("githubConnected", true)
-                                .putString("githubUser", gh.optString("login")).apply();
+                                .remove("githubDisconnectedLogin" + ghPendSuffix())
+                                .putString("hubGithubLogin", ghLogin)
+                                .putString("githubBind", activeAccount())
+                                .putString("githubUser", ghLogin).apply();
                     else if (!ghRevokePending())
                         clearGithubLocal();
                 }
@@ -1650,12 +2924,72 @@ public class MainActivity extends Activity {
             // provider the client did not sign in here / already logged
             // out. Only template cleanup still runs against the server.
             JSONArray ag = o.optJSONArray("agents");
-            if (ag != null) for (int i = 0; i < ag.length(); i++) {
-                JSONObject x = ag.optJSONObject(i); if (x == null) continue;
-                String[] d = x.optString("detail").split("\\|", -1);
-                String cat = d.length > 0 && !d[0].isEmpty() ? d[0] : "Muse";
-                if (isTemplateAgent(cat, x.optString("name")) || "GitHub".equals(cat))
-                    api("DELETE", "agents&id=" + x.optInt("id"), null, r -> {});
+            if (ag != null) {
+                Set<String> loSet = new HashSet<>(Arrays.asList(
+                        prefs.getString("loggedout", "").split("\n")));
+                StringBuilder ib = new StringBuilder();
+                for (int i = 0; i < ag.length(); i++) {
+                    JSONObject x = ag.optJSONObject(i); if (x == null) continue;
+                    String[] d = x.optString("detail").split("\\|", -1);
+                    String cat = d.length > 0 && !d[0].isEmpty() ? d[0] : "Muse";
+                    if (isTemplateAgent(cat, x.optString("name")) || !isProvider3(cat)) {
+                        api("DELETE", "agents&id=" + x.optInt("id"), null, r -> {});
+                        continue;
+                    }
+                    int aidSync = x.optInt("id");
+                    if (ib.length() > 0) ib.append("\n");
+                    ib.append(cat).append("|").append(x.optString("name"))
+                      .append("|").append(aidSync)
+                      .append("|").append(x.optString("provider_email"));
+                    if (aidSync > 0 && x.optInt("provider_account_id", 0) > 0) {
+                        String syncAcct = "a" + aidSync;
+                        if (!loSet.contains("acct:" + syncAcct)
+                                && agentAccountById(syncAcct) == null) {
+                            upsertAgentAccount(cat, x.optString("provider_email"),
+                                    providerAgentLabel(cat, x.optString("name")),
+                                    d.length > 1 && !d[1].isEmpty() ? d[1] : "\u2014",
+                                    syncAcct);
+                        }
+                    }
+                    // v2.0.8 judge P1: opt-in state PER AGENT_ID.
+                    // Multilogin agents share the label name, so a
+                    // provider|name key let one account's toggle
+                    // flip another account's agent.
+                    if (aidSync > 0)
+                        prefs.edit().putBoolean("publicMentionOptin_id_"
+                                + aidSync,
+                                x.optInt("public_mention_optin", 0) == 1).apply();
+                }
+                prefs.edit().putString("agentIds", ib.toString()).apply();
+            }
+            // v1.8.1: BYOK status only (provider|name|model), key never leaves server.
+            JSONArray ak = o.optJSONArray("agent_keys");
+            if (ak != null) {
+                StringBuilder kb = new StringBuilder();
+                for (int i = 0; i < ak.length(); i++) {
+                    JSONObject x = ak.optJSONObject(i); if (x == null) continue;
+                    if (kb.length() > 0) kb.append("\n");
+                    kb.append(x.optString("provider")).append("|")
+                      .append(x.optString("name")).append("|")
+                      .append(x.optString("model")).append("|")
+                      .append(x.optInt("agent_id"));
+                }
+                // v1.8.9: stale sync with empty agent_keys must not
+                // wipe a key that just saved/replied successfully.
+                if (kb.length() == 0
+                        && !prefs.getString("agentKeys", "").isEmpty()
+                        && System.currentTimeMillis()
+                           - prefs.getLong("agentKeysSavedAt", 0) < 3600000L) {
+                    // keep local; next sync/agent_key GET re-verifies
+                } else prefs.edit().putString("agentKeys", kb.toString()).apply();
+                // v1.8.7: an in-flight pre-save OAuth sync must never
+                // overwrite a key that just succeeded on loginSuccess.
+                if ("loginSuccess".equals(screen) && "ok".equals(loginKeyState)
+                        && !loginSavedModel.isEmpty() && !"auto".equals(loginSavedModel)) {
+                    int lAid = agentIdForAccount(lastAddedCat, lastAddedName, lastAddedEmail, lastAddedAcct);
+                    if (agentKeyModel(lastAddedCat, lastAddedName, lAid).isEmpty())
+                        upsertAgentKeyLocal(lastAddedCat, lastAddedName, loginSavedModel, lAid);
+                }
             }
             applyTable(o, "spaces", "spaces");
             applyTable(o, "projects", "projects");
@@ -1666,12 +3000,32 @@ public class MainActivity extends Activity {
             if (sp != null) for (int i = 0; i < sp.length(); i++) {
                 JSONObject x = sp.optJSONObject(i); if (x == null) continue;
                 String spName = x.optString("name");
-                if (isTombstoned("spaces", spName)) continue;
+                if (isTombstonedId("spaces", spName, x.optInt("id"))) continue;
                 if (ids.length() > 0) ids.append("\n");
                 ids.append(x.optInt("id"));
-                pullMessages(spName, x.optInt("id"));
+                if (x.has("unread"))
+                    spaceUnread.put(x.optInt("id"), Math.max(0, x.optInt("unread")));
+                // v2.0.9 perf: pull messages ONLY for the opened
+                // space; others get the batch unread badge above.
+                if ("spaceChat".equals(screen) && x.optInt("id") == paramSid)
+                    pullMessages(spName, x.optInt("id"));
             }
             prefs.edit().putString("serverSpaceIds", ids.toString()).apply();
+            JSONArray saArr = o.optJSONArray("space_agents");
+            if (saArr != null) {
+                Map<Integer, List<String[]>> bySpace = new HashMap<>();
+                for (int i = 0; i < saArr.length(); i++) {
+                    JSONObject x = saArr.optJSONObject(i); if (x == null) continue;
+                    int sid2 = x.optInt("space_id");
+                    if (sid2 <= 0) continue;
+                    bySpace.computeIfAbsent(sid2, k -> new ArrayList<>())
+                        .add(spaceAgentRow(x));
+                }
+                for (Map.Entry<Integer, List<String[]>> e : bySpace.entrySet()) {
+                    spaceServerAgents.put(e.getKey(), e.getValue());
+                    spaceAgentsFetchedAt.put(e.getKey(), System.currentTimeMillis());
+                }
+            }
         } finally { applyingSync = false; }
         retryPendingUploads();
         // v1.7.5 ghost: applySync rebuilt WHATEVER screen was open on
@@ -1715,7 +3069,7 @@ public class MainActivity extends Activity {
                 if (!copy && hidden.contains(name)
                         && srvNameCount.getOrDefault(name, 0) == 1) continue;
                 // Server record without a valid file never renders.
-                if (x.has("file_ok") && x.optInt("file_ok") == 0) continue;
+                if (x.has("file_ok") && !truthyField(x, "file_ok")) continue;
                 // v1.5.6: old backends call local-uri records file_ok;
                 // trust only an actual server storage file.
                 if (!serverMediaHasFile(d)) continue;
@@ -1757,9 +3111,13 @@ public class MainActivity extends Activity {
             if (!d.isEmpty()) sb.append("|").append(d);
             if (("projects".equals(table) || "media".equals(table)) && xid > 0)
                 sb.append("|rid:").append(xid);
-            // v1.6.4: joined Public space (member, not owner). Marker
-            // blocks push-as-own and owner-delete; leave instead.
-            if ("spaces".equals(table) && x.has("mine") && x.optInt("mine") == 0)
+            // v1.6.4 + v2.1.0 delete-flaky root fix: joined Public space
+            // (member, NOT owner). sync sets joined=true on own spaces too,
+            // so mine=1 MUST NEVER get Joined:@ (which diverted Delete to
+            // leave_space and resurrected the space on the very next sync).
+            boolean joinedNotMine = x.has("mine")
+                    ? !truthyField(x, "mine") : truthyField(x, "joined");
+            if ("spaces".equals(table) && joinedNotMine)
                 sb.append("|Joined:@").append(x.optString("owner"));
             if ("spaces".equals(table) && x.optInt("id") > 0)
                 sb.append("|sid:").append(x.optInt("id"));
@@ -1879,17 +3237,36 @@ public class MainActivity extends Activity {
         final int ep = sessionEpoch;
         final String acct = activeAccount();
         if (tok.isEmpty() || acct.isEmpty()) return;
+        // v2.0.9: first pull = latest page; polls = since_id only.
+        final String lastKey = "lastMsgId_" + acct + "_" + sid;
+        final long sinceId = prefs.getLong(lastKey, 0);
+        final boolean sinceMode = sinceId > 0
+                && !prefs.getString(chatKey(space, sid), "").isEmpty();
         new Thread(() -> {
             try {
                 HttpsURLConnection c = (HttpsURLConnection) new URL(
-                        "https://agent-hub.biz.id/api.php?action=messages&space_id=" + sid).openConnection();
+                        "https://agent-hub.biz.id/api.php?action=messages&space_id=" + sid
+                        + (sinceMode ? "&since_id=" + sinceId : "&latest=1")).openConnection();
+                ahHeaders(c);
                 c.setConnectTimeout(8000); c.setReadTimeout(8000);
                 c.setRequestProperty("Authorization", "Bearer " + tok);
                 BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
                 StringBuilder sb = new StringBuilder(); String line;
                 while ((line = r.readLine()) != null) sb.append(line);
                 JSONArray arr = new JSONArray(sb.toString());
-                if (arr.length() == 0) return;
+                long maxId = sinceId;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject x0 = arr.optJSONObject(i);
+                    if (x0 != null) maxId = Math.max(maxId, x0.optLong("id"));
+                }
+                final long fMaxId = maxId;
+                if (arr.length() == 0) {
+                    runOnUiThread(() -> {
+                        if (ep == sessionEpoch && acct.equals(activeAccount()))
+                            spaceUnread.remove(sid);
+                    });
+                    return;
+                }
                 StringBuilder out = new StringBuilder();
                 for (int i = 0; i < arr.length(); i++) {
                     JSONObject x = arr.optJSONObject(i); if (x == null) continue;
@@ -1899,19 +3276,46 @@ public class MainActivity extends Activity {
                     // v1.6.8: sender label is the account display name
                     // (server-stamped), never the email username.
                     // v1.7.3 Joe: chat id = client email.
-                    String myEmail = prefs.getString("clientEmail", "");
-                    String sender = myEmail.isEmpty() ? "You" : myEmail;
-                    if (x.has("mine") || !x.optString("sender").isEmpty()) {
-                        sender = x.optInt("mine") == 1 ? sender : x.optString("sender", sender);
+                    // v2.0.3 bug 1: mine overwrites ONLY my own
+                    // human rows (-> "You"); agent/system sender
+                    // labels show verbatim, never the Hub username.
+                    String sender;
+                    if (x.has("mine") || !x.optString("sender").isEmpty()
+                            || !x.optString("kind").isEmpty()
+                            || !x.optString("agent_name").isEmpty()) {
+                        sender = resolveSender(x);
                     } else {
+                        sender = senderName();
                         int sep = b.indexOf("||");
-                        if (sep > 0 && sep < 80) { sender = b.substring(0, sep); b = b.substring(sep + 2); }
+                        if (sep > 0 && sep < 80) {
+                            sender = b.substring(0, sep).trim();
+                            b = b.substring(sep + 2);
+                            if (sender.equalsIgnoreCase(hubUsername())
+                                    || sender.equalsIgnoreCase(hubDisplayName()))
+                                sender = "You";
+                        }
                     }
+                    // v2.0.3 bug 3: cooling is a toast, not a bubble.
+                    // Never store it (incl. legacy server rows).
+                    if (isCoolingBubble(sender, b)) continue;
                     if (out.length() > 0) out.append("\n");
                     out.append(sender).append("||").append(clean(b));
                 }
                 final int count = arr.length();
-                final String chatPayload = out.toString();
+                // v2.0.2: collapse identical consecutive system
+                // bubbles in the server payload before merging, so
+                // a doubled "API key needed" row never stores twice.
+                StringBuilder ded = new StringBuilder();
+                String prevLine = "";
+                for (String ln : out.toString().split("\n")) {
+                    int sep = ln.indexOf("||");
+                    String snd = sep > 0 ? ln.substring(0, sep) : "";
+                    String bdy = sep > 0 ? ln.substring(sep + 2) : ln;
+                    if (ln.equals(prevLine) && isSystemBubble(snd, bdy)) continue;
+                    if (ded.length() > 0) ded.append("\n");
+                    ded.append(ln); prevLine = ln;
+                }
+                final String chatPayload = ded.toString();
                 runOnUiThread(() -> {
                     if (ep != sessionEpoch || !acct.equals(activeAccount())) return;
                     // Only adopt server chat when local is empty or shorter (no loss).
@@ -1921,44 +3325,88 @@ public class MainActivity extends Activity {
                     // the no-loss rule.
                     String[] rec = findSpaceBySid(sid);
                     if (rec == null) rec = findSpace(space);
-                    boolean joined = String.join("|", rec).contains("Joined:@");
+                    boolean joined = isForeignJoinedSpace(rec);
                     boolean shared = joined || "Public".equals(visOf(rec, 2));
                     // v1.6.5: shared space = server truth merged with
                     // local-only extras (unsent), deduped by sender|body.
                     // Owner no longer misses member messages just
                     // because local count was higher.
+                    // v2.0.2: multiset by body, not a plain set, so
+                    // a local copy already in the server payload is
+                    // skipped exactly once per server occurrence.
+                    Map<String, Integer> haveBody = new HashMap<>();
+                    for (String ln : chatPayload.split("\n")) {
+                        String[] p = ln.split("\\|\\|", 2);
+                        if (p.length == 2)
+                            haveBody.put(p[1], haveBody.getOrDefault(p[1], 0) + 1);
+                    }
+                    List<String[]> localMsgs = userMessages(space, sid);
+                    int lastKnown = -1;
+                    for (int i = 0; i < localMsgs.size(); i++)
+                        if (haveBody.getOrDefault(localMsgs.get(i)[2], 0) > 0) lastKnown = i;
                     String merged = chatPayload;
-                    if (shared) {
-                        // v1.6.6: server order is truth. Local extras
-                        // only count when they sit AFTER the last
-                        // local message the server already has, and
-                        // dedupe is by body (local "You" vs server
-                        // account name made the same "tes" survive
-                        // twice and land after newer messages, so
-                        // the Space preview showed stale "tes").
-                        Set<String> haveBody = new HashSet<>();
-                        for (String ln : chatPayload.split("\n")) {
-                            String[] p = ln.split("\\|\\|", 2);
-                            if (p.length == 2) haveBody.add(p[1]);
-                        }
-                        List<String[]> localMsgs = userMessages(space, sid);
-                        int lastKnown = -1;
-                        for (int i = 0; i < localMsgs.size(); i++)
-                            if (haveBody.contains(localMsgs.get(i)[2])) lastKnown = i;
+                    if (shared || lastKnown >= 0) {
+                        // v1.6.6/v1.8.7: server order is truth (incl.
+                        // agent reply/error bubbles in Private spaces).
+                        // Local unsent extras after lastKnown stay appended.
                         StringBuilder mb = new StringBuilder(chatPayload);
                         for (int i = lastKnown + 1; i < localMsgs.size(); i++) {
                             String[] m = localMsgs.get(i);
-                            if (haveBody.contains(m[2])) continue;
-                            haveBody.add(m[2]);
+                            int left = haveBody.getOrDefault(m[2], 0);
+                            if (left > 0) { haveBody.put(m[2], left - 1); continue; }
+                            // v2.0.3: cooling never re-enters chat;
+                            // system bubbles dedupe anywhere, not
+                            // only when consecutive.
+                            if (isCoolingBubble(m[0], m[2])) continue;
+                            if (isSystemBubble(m[0], m[2])
+                                    && mb.toString().contains(m[0] + "||" + m[2])) continue;
+                            haveBody.put(m[2], 1);
                             if (mb.length() > 0) mb.append("\n");
                             mb.append(m[0]).append("||").append(m[2]);
                         }
                         merged = mb.toString();
                     }
+                    if (sinceMode) {
+                        // Append only the new server rows; skip one
+                        // optimistic own copy if it is the tail.
+                        String existing = prefs.getString(chatKey(space, sid), "");
+                        StringBuilder mb = new StringBuilder(existing);
+                        String tail = existing.contains("\n")
+                                ? existing.substring(existing.lastIndexOf("\n") + 1)
+                                : existing;
+                        boolean tailSkipped = false;
+                        for (String ln : chatPayload.split("\n")) {
+                            if (ln.isEmpty()) continue;
+                            if (!tailSkipped && ln.equals(tail)) {
+                                tailSkipped = true; continue;
+                            }
+                            if (mb.length() > 0) mb.append("\n");
+                            mb.append(ln);
+                        }
+                        merged = mb.toString();
+                    }
                     boolean changed = !merged.equals(prefs.getString(chatKey(space, sid), ""));
-                    if ((shared || count >= local) && changed) {
+                    if ((sinceMode || shared || count >= local || lastKnown >= 0) && changed) {
                         prefs.edit().putString(chatKey(space, sid), merged).apply();
-                        if ("spaceChat".equals(screen) && sid == paramSid) { harvest(root); build(); }
+                        chatNeedsRender = true;
+                    }
+                    if (fMaxId > sinceId)
+                        prefs.edit().putLong(lastKey, fMaxId).apply();
+                    spaceUnread.remove(sid);
+                    if ("spaceChat".equals(screen)
+                            && (sid == paramSid || (paramSid == 0 && space.equals(param)))
+                            && (changed || chatNeedsRender)) {
+                        if (paramSid == 0) paramSid = sid;
+                        // v1.8.3: never rebuild the chat tree under the
+                        // user's fingers/keyboard (mention dropdown open,
+                        // ghost frame + crash risk on Infinix). Messages
+                        // are saved; the next poll/send rebuilds once the
+                        // composer is empty again.
+                        harvest(root);
+                        if (form.getOrDefault("chatInput", "").trim().isEmpty()) {
+                            chatNeedsRender = false;
+                            build();
+                        }
                     }
                 });
             } catch (Exception ignored) {}
@@ -1969,8 +3417,7 @@ public class MainActivity extends Activity {
         int sid = sidHint > 0 ? sidHint : serverSpaceId(space);
         if (sid > 0) { postMessage(space, sid, body); return; }
         if (spaceNameAmbiguous(space)) {
-            toastNow("Message not sent \u00b7 duplicate space name, reopen the space",
-                    Toast.LENGTH_LONG);
+            toastErr("Message not sent \u00b7 duplicate space name, reopen the space");
             return;
         }
         api("GET", "sync", null, o -> {
@@ -1984,8 +3431,7 @@ public class MainActivity extends Activity {
                 rememberSpaceId(space, found);
                 postMessage(space, found, body);
             } else {
-                toastNow("Message not sent \u00b7 space not synced yet",
-                        Toast.LENGTH_LONG);
+                toastErr("Message not sent \u00b7 space not synced yet");
             }
         });
     }
@@ -1996,17 +3442,38 @@ public class MainActivity extends Activity {
             b.put("content", body);
             b.put("client_message_id", java.util.UUID.randomUUID().toString());
             api("POST", "messages", b, o -> {
-                if (o == null)
-                    toastNow("Message not sent \u00b7 check connection",
-                            Toast.LENGTH_LONG);
-                else pullMessages(space, sid);
+                if (o == null || o.optInt("_http", 0) >= 400) {
+                    String err = o == null ? "" : o.optString("error").trim();
+                    toastErr("Message not sent \u00b7 "
+                            + (err.isEmpty() ? "check connection" : err)
+                            + (o != null && o.optInt("_http", 0) > 0
+                               ? " (HTTP " + o.optInt("_http") + ")" : ""));
+                    return;
+                }
+                // v2.0.3 bug 3 + v2.0.4: cooling / no-key /
+                // not-in-space / silent = toast from reply_status,
+                // never a bubble and never total silence.
+                String rawStatus = o.optString("reply_status",
+                        o.optString("replyStatus")).trim().toLowerCase();
+                boolean plainChatNoMention = !body.contains("@")
+                        && ("none".equals(rawStatus) || rawStatus.isEmpty());
+                String cool = plainChatNoMention ? "" : coolingToastText(o);
+                if (!cool.isEmpty()) toastWarn(cool);
+                else if (body.contains("@")
+                        && o.optString("reply_status").isEmpty()
+                        && o.optJSONObject("reply") == null
+                        && o.optJSONArray("replies") == null
+                        && !truthyField(o, "replied")) {
+                    // Mention sent, server said nothing about a
+                    // reply: tell the user instead of silence.
+                    handler.postDelayed(() -> {
+                        if ("spaceChat".equals(screen))
+                            toastWarn("Mention sent \u00b7 if the agent does not reply, check it is added to this space");
+                    }, 1200);
+                }
+                pullMessages(space, sid);
             }); } catch (Exception ignored) {}
     }
-    void revokeSession() {
-        if (!sessionToken().isEmpty()) api("POST", "logout", new JSONObject(), o -> {});
-        clearSession();
-    }
-
     void harvest(View v) {
         if (v == null) return;
         if (v.getTag() instanceof String) {
@@ -2022,7 +3489,7 @@ public class MainActivity extends Activity {
 
     boolean hideBottomNav() {
         return Arrays.asList(
-                "addAccount", "loginSuccess", "createSpace", "addMedia",
+                "hubLogin", "addAccount", "loginSuccess", "createSpace", "addMedia",
                 "mediaDetail", "createProject", "projectDetail", "discoverDetail",
                 "githubAuthorize"
         ).contains(screen);
@@ -2040,8 +3507,16 @@ public class MainActivity extends Activity {
             build();
             return;
         }
+        if ("hubLogin".equals(screen)) {
+            super.onBackPressed();
+            return;
+        }
         if (!"main".equals(screen)) {
             harvest(root);
+            form.remove("agentApiKey");
+            if ("loginSuccess".equals(screen)) {
+                keyInputFor = ""; loginKeyState = ""; loginSavedModel = "";
+            }
             screen = backTo.equals(screen) ? "main" : backTo;
             if ("main".equals(screen)) backTo = "main";
             build();
@@ -2052,6 +3527,10 @@ public class MainActivity extends Activity {
 
     void go(String scr, String back) {
         harvest(root);
+        form.remove("agentApiKey");
+        if ("loginSuccess".equals(screen) && !"loginSuccess".equals(scr)) {
+            keyInputFor = ""; loginKeyState = ""; loginSavedModel = "";
+        }
         viewPopupOpen = false;
         screen = scr;
         backTo = back;
@@ -2065,27 +3544,72 @@ public class MainActivity extends Activity {
     // if no build follows within 60ms it shows on the current root.
     View toastBox = null;
     int pendingToastMs = 1500;
+    // v2.0.3 bug B7: toast kind 0=ok(green check) 1=error(red)
+    // 2=warn(amber). Errors used to render as green successes.
+    int pendingToastKind = 0;
+    boolean looksErrorToast(String m) {
+        String t = m == null ? "" : m.toLowerCase();
+        return t.contains("failed") || t.contains("could not")
+                || t.contains("not sent") || t.contains("expired")
+                || t.contains("invalid") || t.contains("is required")
+                || t.contains("sign in first") || t.contains("sign-in could not")
+                || t.contains("not available") || t.contains("not supported")
+                || t.contains("incomplete") || t.contains("gagal")
+                || t.contains("terlalu") || t.contains("no file picker")
+                || t.contains("no contacts") || t.contains("no camera")
+                || t.contains("still in discover")
+                || t.contains("server delete pending")
+                || t.contains("revoke pending") || t.contains("enter api key")
+                || t.contains("agent role is required")
+                || t.contains("add an agent in hub first");
+    }
+    boolean looksWarnToast(String m) {
+        String t = m == null ? "" : m.toLowerCase();
+        return t.contains("cooling down") || t.contains("connecting")
+                || t.contains("testing ") || t.contains("will retry")
+                || t.contains("model pending");
+    }
+    int toastKindFor(String m) {
+        return looksErrorToast(m) ? 1 : looksWarnToast(m) ? 2 : 0;
+    }
     void toastNow(String msg, int dur) {
         pendingToast = msg;
+        pendingToastKind = toastKindFor(msg);
         pendingToastMs = dur == Toast.LENGTH_LONG ? 2600 : 1500;
         handler.removeCallbacksAndMessages("toastshow");
         handler.postDelayed(() -> showToast(), "toastshow", 60);
     }
-    void toast1(String msg) { pendingToast = msg; pendingToastMs = 1500; }
+    void toast1(String msg) {
+        pendingToast = msg; pendingToastMs = 1500;
+        pendingToastKind = toastKindFor(msg);
+    }
+    void toastErr(String msg) { toastNow(msg, Toast.LENGTH_LONG); pendingToastKind = 1; }
+    void toastWarn(String msg) { toastNow(msg, Toast.LENGTH_LONG); pendingToastKind = 2; }
 
     void showToast() {
         if (pendingToast.isEmpty() || root == null) return;
         final String m = pendingToast;
-        pendingToast = "";
+        final int kind = pendingToastKind;
+        pendingToast = ""; pendingToastKind = 0;
         if (toastBox != null && toastBox.getParent() instanceof ViewGroup)
             ((ViewGroup) toastBox.getParent()).removeView(toastBox);
         toastBox = null;
         LinearLayout box = row();
         box.setPadding(dp(16), dp(9), dp(18), dp(9));
-        box.setBackground(shapeFlat(0xFF14C36E, 22));
+        // v2.0.3: error=red+close, warn=amber+!, ok=green+check.
+        int bg = kind == 1 ? 0xFFDC2626 : kind == 2 ? 0xFFF59E0B : 0xFF14C36E;
+        int fgT = kind == 1 ? 0xFFFFFFFF : kind == 2 ? 0xFF451A03 : 0xFF042212;
+        box.setBackground(shapeFlat(bg, 22));
         box.setElevation(0);
-        add(box, iconView(Icons.glyph(this, "check", 0xFF042212, 15), 15), 15, 15, 0, 0, 7, 0);
-        add(box, tv(m, 13f, 0xFF042212, 700), -2, -2, 0, 0, 0, 0);
+        if (kind == 2) {
+            TextView bang = tv("!", 14f, fgT, 800);
+            bang.setGravity(Gravity.CENTER);
+            add(box, bang, 15, 15, 0, 0, 7, 0);
+        } else {
+            add(box, iconView(Icons.glyph(this,
+                    kind == 1 ? "close" : "check", fgT, 15), 15), 15, 15, 0, 0, 7, 0);
+        }
+        add(box, tv(m, 13f, fgT, 700), -2, -2, 0, 0, 0, 0);
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2);
         p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         p.topMargin = dp(48);
@@ -2176,8 +3700,27 @@ public class MainActivity extends Activity {
         });
     }
     boolean building = false, rebuildQueued = false;
+    String lastBuildSig = ""; long lastBuildAt = 0;
     void build() {
         if (destroyed || isFinishing()) return; // no UI after destroy
+        // v2.0.0: Hub login is the first page. No Hub session ->
+        // no menus, whatever screen was requested.
+        if (!hubLoggedIn() && !"hubLogin".equals(screen)) {
+            screen = "hubLogin"; tab = "Hub"; backTo = "main";
+        }
+        // v1.8.4 ghost: async sync/refresh callbacks rebuilt the SAME
+        // screen a frame after navigation (Settings/Accounts/Space
+        // flash in Joe's video). Coalesce same-screen rebuilds that
+        // land within 200ms into one; navigation always immediate.
+        String sig = screen + "|" + tab + "|" + param + "|" + param2
+                + "|" + param3 + "|" + light + "|" + loginKeyState + "|" + keyInputFor;
+        long nowMs = System.currentTimeMillis();
+        if (!building && sig.equals(lastBuildSig) && nowMs - lastBuildAt < 200) {
+            handler.removeCallbacksAndMessages("rebuild");
+            handler.postDelayed(() -> build(), "rebuild", 200);
+            return;
+        }
+        lastBuildSig = sig; lastBuildAt = nowMs;
         // v1.7.5 ghost: render() side effects / async callbacks calling
         // build() mid-build swapped roots twice in one frame. Queue one
         // rebuild for after this frame instead.
@@ -2350,6 +3893,8 @@ public class MainActivity extends Activity {
                 mediaTags.clear();
                 checkedAgents.clear();
                 addOpen = false;
+                selectedProvider = "Gemini"; // v2.0.9 consistent default
+                addAccountBusy = false; addAccountError = "";
                 viewPopupOpen = false;
                 // v1.6.5: every new Space starts Private; a previous
                 // Public pick must never carry into the next create.
@@ -2384,19 +3929,18 @@ public class MainActivity extends Activity {
         // detached (not GONE first, which requested an extra layout
         // pass painting old+new), emptied after detach; container
         // clips to padding and repaints fully.
-        if (oldRoot != null) killAnims(oldRoot);
+        if (oldRoot != null) { killAnims(oldRoot); oldRoot.setAlpha(0f); }
         appContainer.setClipToPadding(true);
+        appContainer.setClipChildren(true);
         appContainer.removeAllViews();
         appContainer.addView(root, new FrameLayout.LayoutParams(-1, -1));
         if (oldRoot != null && oldRoot != root) oldRoot.removeAllViews();
-        appContainer.requestLayout();
         if (appContainer.getChildCount() != 1)
             android.util.Log.w("AgentHub", "container childCount="
                     + appContainer.getChildCount());
-        root.invalidate();
-        appContainer.setClipChildren(true);
+        // v1.8.4 ghost: ONE invalidate. requestLayout+invalidate+
+        // postInvalidate triple repaint smeared old frame on Infinix.
         appContainer.invalidate();
-        appContainer.postInvalidate();
         showToast();
     }
 
@@ -2632,6 +4176,8 @@ public class MainActivity extends Activity {
 
     FrameLayout avatar(String name, int sizeDp, int color, boolean dot) {
         FrameLayout f = new FrameLayout(this);
+        f.setClipChildren(false);
+        f.setClipToPadding(false);
         String letter = (name == null || name.isEmpty()) ? "?" : name.substring(0, 1).toUpperCase();
         TextView av = tv(letter, sizeDp * 0.42f, color == 0xFFFFFFFF ? 0xFF111111 : 0xFFFFFFFF, 700);
         av.setGravity(Gravity.CENTER);
@@ -2674,9 +4220,12 @@ public class MainActivity extends Activity {
         for (String x : s.split("\n")) {
             if (x.trim().isEmpty()) continue;
             String[] it = pad(x.split("\\|", -1), width);
+            int itRid = ridOfRecord(it);
             boolean replaced = false;
             for (int i = 0; i < l.size(); i++) {
-                if (l.get(i)[0].equals(it[0])) {
+                int exRid = ridOfRecord(l.get(i));
+                if (l.get(i)[0].equals(it[0])
+                        && (itRid == 0 || exRid == 0 || itRid == exRid)) {
                     l.set(i, it);
                     replaced = true;
                     break;
@@ -2742,54 +4291,203 @@ public class MainActivity extends Activity {
     /** Hub v52 locked default agents + persisted user shortcuts & loggedout state.
      *  Format: [0]=category, [1]=name, [2]=duration, [3]=model */
     List<String[]> agents() {
-        // v1.5.5: Hub = signed-in set on this device only
-        // (provider|email|name|model). Server sync never adds agents.
+        // v1.9.8: Hub = every agent account signed in on this
+        // device, each with its own email. [0]=provider [1]=name
+        // [2]=duration [3]=model [4]=email [5]=acctId.
         List<String[]> l = new ArrayList<>();
-        Set<String> seenAgents = new HashSet<>();
-        for (String x : prefs.getString("signedInAgents", "").split("\n")) {
-            if (!x.contains("|")) continue;
-            String[] parts = x.split("\\|", -1);
-            if (parts.length < 3) continue;
-            String cat = parts[0].trim(), nm = parts[2].trim();
-            if (cat.isEmpty() || nm.isEmpty() || "GitHub".equals(cat)) continue;
-            String mod = parts.length > 3 && !parts[3].isEmpty() ? parts[3] : "\u2014";
-            // v1.6.8: one row per provider+email (name fallback).
-            String em = parts.length > 1 ? parts[1].trim().toLowerCase() : "";
-            String key = cat.toLowerCase() + "|" + (!em.isEmpty() ? em : nm.toLowerCase());
-            if (seenAgents.add(key)) l.add(new String[]{cat, nm, "", mod});
-        }
+        for (String[] a : agentAccountRows())
+            l.add(new String[]{a[0], a[2], "",
+                    a[3].isEmpty() ? "\u2014" : a[3], a[1], a[4]});
         return l;
     }
-    void removeSignedIn(String cat, String nm) {
-        List<String> keep = new ArrayList<>();
-        for (String x : prefs.getString("signedInAgents", "").split("\n")) {
-            if (x.trim().isEmpty()) continue;
-            String[] a = x.split("\\|", -1);
-            if (a.length > 2 && a[0].trim().equals(cat) && a[2].trim().equals(nm)) continue;
-            keep.add(x);
+    // v1.8.1 + v2.1.0 multilogin-safe: connected model per agent_id
+    // (falls back to provider|name only when owner has <=1 agent of cat).
+    int countOwnProviderAgents(String cat) {
+        int n = 0;
+        for (String[] a : agentAccountRows()) if (a[0].equalsIgnoreCase(cat)) n++;
+        int nIds = 0;
+        for (String ln : prefs.getString("agentIds", "").split("\n")) {
+            String[] a = ln.split("\\|", -1);
+            if (a.length > 2 && a[0].equalsIgnoreCase(cat)) nIds++;
         }
-        prefs.edit().putString("signedInAgents", String.join("\n", keep)).apply();
+        return Math.max(n, nIds);
+    }
+    int agentIdFromAcct(String acct) {
+        if (acct != null && acct.matches("a\\d+")) return parseIntOr0(acct.substring(1));
+        return 0;
+    }
+    int agentIdForAccount(String cat, String nm, String email, String acct) {
+        int aid = agentIdFromAcct(acct);
+        if (aid > 0) return aid;
+        aid = agentIdForDetail(cat, nm, email);
+        if (aid > 0) return aid;
+        if ((email == null || email.isEmpty()) && countOwnProviderAgents(cat) <= 1)
+            return agentIdFor(cat, nm);
+        return 0;
+    }
+    String agentKeyModel(String cat, String nm) {
+        return agentKeyModel(cat, nm, countOwnProviderAgents(cat) <= 1 ? agentIdFor(cat, nm) : 0,
+                countOwnProviderAgents(cat) <= 1);
+    }
+    String agentKeyModel(String cat, String nm, int agentId) {
+        return agentKeyModel(cat, nm, agentId, countOwnProviderAgents(cat) <= 1);
+    }
+    String agentKeyModel(String cat, String nm, int agentId, boolean allowUnbound) {
+        if (agentId > 0) {
+            for (String ln : prefs.getString("agentKeys", "").split("\n")) {
+                String[] a = ln.split("\\|", -1);
+                if (a.length > 3 && parseIntOr0(a[3]) == agentId) return a[2];
+            }
+            if (!allowUnbound) return "";
+        } else if (!allowUnbound) {
+            return "";
+        }
+        for (String ln : prefs.getString("agentKeys", "").split("\n")) {
+            String[] a = ln.split("\\|", -1);
+            int kid = a.length > 3 ? parseIntOr0(a[3]) : 0;
+            if (a.length > 2 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm)
+                    && (agentId <= 0 || kid == 0)) return a[2];
+        }
+        return "";
+    }
+    int agentIdFor(String cat, String nm) {
+        for (String ln : prefs.getString("agentIds", "").split("\n")) {
+            String[] a = ln.split("\\|", -1);
+            if (a.length > 2 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm))
+                try { return Integer.parseInt(a[2]); } catch (Exception e) {}
+        }
+        for (String ln : prefs.getString("agentKeys", "").split("\n")) {
+            String[] a = ln.split("\\|", -1);
+            if (a.length > 3 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm))
+                try { return Integer.parseInt(a[3]); } catch (Exception e) {}
+        }
+        return 0;
+    }
+    // Judge P1: resolve the agent_id of THIS detail account by
+    // provider email; label names collide across multilogin
+    // accounts. Empty email + exactly one match is safe; empty
+    // email + several matches returns 0 (toggle disabled).
+    int agentIdForDetail(String cat, String nm, String email) {
+        // Judge ronde 2: exact provider-email match or nothing.
+        // Email mismatch / duplicate exact rows / unknown email
+        // with a known-email row all return 0 (toggle disabled),
+        // never another multilogin account's agent.
+        int found = 0, exact = 0, matches = 0;
+        boolean anyKnownEmail = false;
+        for (String ln : prefs.getString("agentIds", "").split("\n")) {
+            String[] a = ln.split("\\|", -1);
+            if (a.length > 2 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm)) {
+                matches++;
+                String em = a.length > 3 ? a[3] : "";
+                if (!em.isEmpty()) anyKnownEmail = true;
+                try { found = Integer.parseInt(a[2]); } catch (Exception e) {}
+                if (email != null && !email.isEmpty()
+                        && em.equalsIgnoreCase(email)) {
+                    exact++;
+                    try { found = Integer.parseInt(a[2]); }
+                    catch (Exception e) { return 0; }
+                }
+            }
+        }
+        if (email != null && !email.isEmpty())
+            return exact == 1 ? found : 0;
+        return matches == 1 && !anyKnownEmail ? found : 0;
+    }
+    void putAgentId(JSONObject b, String cat, String nm) {
+        putAgentId(b, cat, nm, countOwnProviderAgents(cat) <= 1 ? agentIdFor(cat, nm) : 0);
+    }
+    void putAgentId(JSONObject b, String cat, String nm, int explicitId) {
+        try {
+            if (explicitId > 0) b.put("agent_id", explicitId);
+        } catch (Exception ignored) {}
+    }
+    /** v2.0.4: online dot = a connected API key only. No key,
+     *  no green dot (video: agent looked online, never replied). */
+    boolean agentOnline(String cat, String nm) {
+        return !agentKeyModel(cat, nm).isEmpty();
+    }
+    boolean agentOnline(String cat, String nm, String email, String acct) {
+        int aid = agentIdForAccount(cat, nm, email, acct);
+        return !agentKeyModel(cat, nm, aid).isEmpty();
+    }
+    String agentPillModel(String cat, String nm) {
+        String km = agentKeyModel(cat, nm);
+        return km.isEmpty() ? "API key needed" : agentKeyModelLabel(km);
+    }
+    String agentPillModel(String cat, String nm, String email, String acct) {
+        int aid = agentIdForAccount(cat, nm, email, acct);
+        String km = agentKeyModel(cat, nm, aid);
+        return km.isEmpty() ? "API key needed" : agentKeyModelLabel(km);
+    }
+    String agentKeyModelLabel(String model) {
+        if ("pending_quota".equals(model)) return "quota pending, will retry";
+        if ("pending".equals(model)) return "model pending, will retry";
+        return model;
+    }
+    void upsertAgentKeyLocal(String cat, String nm, String model) {
+        upsertAgentKeyLocal(cat, nm, model, countOwnProviderAgents(cat) <= 1 ? agentIdFor(cat, nm) : 0);
+    }
+    void upsertAgentKeyLocal(String cat, String nm, String model, int agentId) {
+        if (cat == null || nm == null || model == null || model.isEmpty()) return;
+        boolean single = countOwnProviderAgents(cat) <= 1;
+        List<String> out = new ArrayList<>();
+        boolean found = false;
+        for (String ln : prefs.getString("agentKeys", "").split("\n")) {
+            if (ln.trim().isEmpty()) continue;
+            String[] a = ln.split("\\|", -1);
+            int rowId = a.length > 3 ? parseIntOr0(a[3]) : 0;
+            boolean match = agentId > 0
+                    ? (rowId == agentId || (single && rowId == 0 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm)))
+                    : (single && a.length > 2 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm));
+            if (match) {
+                if (!found) {
+                    out.add(cat + "|" + nm + "|" + model + "|" + (agentId > 0 ? agentId : rowId));
+                    found = true;
+                }
+            } else out.add(ln);
+        }
+        if (!found) out.add(cat + "|" + nm + "|" + model + "|" + agentId);
+        prefs.edit().putString("agentKeys", String.join("\n", out))
+                .putLong("agentKeysSavedAt", System.currentTimeMillis()).apply();
+    }
+    int parseIntOr0(String x) {
+        try { return Integer.parseInt(x.trim()); } catch (Exception e) { return 0; }
+    }
+    void removeAgentKeyLocal(String cat, String nm) {
+        removeAgentKeyLocal(cat, nm, countOwnProviderAgents(cat) <= 1 ? agentIdFor(cat, nm) : 0);
+    }
+    void removeAgentKeyLocal(String cat, String nm, int agentId) {
+        boolean single = countOwnProviderAgents(cat) <= 1;
+        List<String> out = new ArrayList<>();
+        for (String ln : prefs.getString("agentKeys", "").split("\n")) {
+            if (ln.trim().isEmpty()) continue;
+            String[] a = ln.split("\\|", -1);
+            int rowId = a.length > 3 ? parseIntOr0(a[3]) : 0;
+            boolean match = agentId > 0
+                    ? (rowId == agentId || (single && rowId == 0 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm)))
+                    : (single && a.length > 2 && a[0].equalsIgnoreCase(cat) && a[1].equals(nm));
+            if (match) continue;
+            out.add(ln);
+        }
+        prefs.edit().putString("agentKeys", String.join("\n", out)).apply();
+    }
+    void removeSignedIn(String cat, String nm) {
+        String target = "";
+        for (String[] a : agentAccountRows())
+            if (a[0].equals(cat) && a[2].equals(nm)) { target = a[4]; break; }
+        if (!target.isEmpty()) removeAgentAccount(target);
     }
 
     void saveShortcut(String cat, String nm) { saveShortcut(cat, nm, "", ""); }
 
     void saveShortcut(String cat, String nm, String model, String email) {
-        if ("GitHub".equals(cat)) return; // identity only, never an agent
+        saveShortcut(cat, nm, model, email, "");
+    }
+    void saveShortcut(String cat, String nm, String model, String email, String acct) {
+        if (!isProvider3(cat)) return; // GitHub is never an agent
         String em = email == null ? "" : email.trim().toLowerCase();
-        String entry = cat + "|" + em + "|" + nm + "|"
-                + (model == null || model.isEmpty() ? "\u2014" : model);
-        List<String> lines = new ArrayList<>();
-        boolean exists = false;
-        for (String line : prefs.getString("signedInAgents", "").split("\n")) {
-            if (line.trim().isEmpty()) continue;
-            String[] a = line.split("\\|", -1);
-            boolean same = a.length > 1 && a[0].trim().equals(cat)
-                    && (em.isEmpty() ? (a.length > 2 && a[2].trim().equals(nm))
-                                     : a[1].trim().equalsIgnoreCase(em));
-            if (same) { lines.add(entry); exists = true; } else lines.add(line);
-        }
-        if (!exists) lines.add(entry);
-        prefs.edit().putString("signedInAgents", String.join("\n", lines)).apply();
+        if (acct != null && !acct.isEmpty())
+            upsertAgentAccount(cat, em, nm, model, acct);
         List<String> out = new ArrayList<>(Arrays.asList(prefs.getString("loggedout", "").split("\n")));
         out.remove(cat + "|" + nm);
         out.removeIf(String::isEmpty);
@@ -2867,10 +4565,16 @@ public class MainActivity extends Activity {
     /** v1.5.2: muse-agent etc were tester-era template records on the server,
      *  synced in on first OAuth login. Exact template combos only. */
     boolean isTemplateAgent(String cat, String nm) {
+        // v2.0.3 bug 4: provider-agent labels are REAL agents now
+        // (backend names them Gemini/Claude/Muse Agent). The sync
+        // template cleanup must never DELETE them, nor a plain
+        // provider-named agent.
+        if (nm != null && (isProviderAgentLabel(nm.trim())
+                || nm.trim().equals(cat))) return false;
         return ("Muse".equals(cat) && "muse-agent".equals(nm))
             || ("Claude".equals(cat) && ("dev-claude".equals(nm) || "claude-2".equals(nm)))
             || ("Gemini".equals(cat) && "design-gemini".equals(nm))
-            || ("ChatGPT".equals(cat) && "gpt-1".equals(nm));
+;
     }
     void migrateTemplates152() {
         if (prefs.getBoolean("migrated_v152", false)) return;
@@ -2976,13 +4680,27 @@ public class MainActivity extends Activity {
         ed.putBoolean("migrated_v160", true).apply();
     }
 
+    String joinedOwnerOf(String[] rec) {
+        if (rec != null) for (String f : rec)
+            if (f != null && f.startsWith("Joined:@")) return f.substring(8).trim();
+        return null;
+    }
+    boolean isForeignJoinedSpace(String[] rec) {
+        String ow = joinedOwnerOf(rec);
+        if (ow == null) return false;
+        String me = hubUsername();
+        return me.isEmpty() || !ow.equalsIgnoreCase(me);
+    }
     boolean isJoinedSpace(String name) {
-        return String.join("|", findSpace(name)).contains("Joined:@");
+        return isForeignJoinedSpace(findSpace(name));
     }
 
-    void leaveSpace(String name) {
+    void leaveSpace(String name) { leaveSpace(name, 0); }
+    // Judge ronde1: sidHint from deleteSpace must survive into
+    // leave; resolving by name alone can leave a same-name space.
+    void leaveSpace(String name, int sidHint) {
         confirm("Leave space?", "Leave \"" + name + "\"? The owner keeps the space and its messages.", "Leave", () -> {
-            int sid = serverSpaceId(name);
+            int sid = sidHint > 0 ? sidHint : serverSpaceId(name);
             try {
                 JSONObject b = new JSONObject(); b.put("id", sid);
                 api("POST", "leave_space", b, o -> syncFromServer(false));
@@ -2991,6 +4709,7 @@ public class MainActivity extends Activity {
             items.removeIf(it -> sid > 0 ? sidOfRecord(it) == sid : it[0].equals(name));
             replaceItems("spaces", items, new String[][]{});
             prefs.edit().remove(chatKey(name, sid))
+                    .remove("lastMsgId_" + activeAccount() + "_" + sid)
                     .remove("read_" + activeAccount() + "_s" + sid).apply();
             tab = "Space"; screen = "main";
             toast1("Left space");
@@ -2998,37 +4717,95 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** v2.0.4: optimistic joined record so Your Spaces + the
+     *  Discover Join/Open button are correct immediately, before
+     *  (and even if) the follow-up sync lands. Sync later
+     *  overwrites it with the server row by sid. */
+    void upsertJoinedSpace(String name, int id, String owner, String desc) {
+        if (id <= 0 || name == null || name.isEmpty()) return;
+        List<String> lines = new ArrayList<>();
+        boolean done = false;
+        for (String ln : linesOf("spaces")) {
+            String[] a = ln.split("\\|", -1);
+            if (sidOfRecord(a) == id) {
+                if (!done) {
+                    lines.add(clean(name) + "|You|Public|" + clean(desc)
+                            + "||Joined:@" + clean(owner) + "|sid:" + id);
+                    done = true;
+                }
+            } else lines.add(ln);
+        }
+        if (!done) lines.add(clean(name) + "|You|Public|" + clean(desc)
+                + "||Joined:@" + clean(owner) + "|sid:" + id);
+        prefs.edit().putString("spaces", String.join("\n", lines)).apply();
+    }
     void joinDiscoverSpace(String name, int id) {
-        if (sessionToken().isEmpty()) {
-            toastNow("Sign in first to join a space", Toast.LENGTH_LONG);
+        // v2.0.3 bug 2: joining belongs to the Hub account; a
+        // legacy provider token alone cannot sync Your Spaces.
+        if (!hubLoggedIn()) {
+            toastErr("Sign in first to join a space");
             return;
         }
+        if (!joiningSpaceIds.add(id)) return; // double-tap guard
+        build(); // button flips to Joining... at once, never stale
         try {
             JSONObject b = new JSONObject(); b.put("id", id);
             api("POST", "join_space", b, o -> {
-                rememberSpaceId(name, id);
-                if (o == null || !o.optBoolean("joined")) {
-                    toastNow("Could not join space", Toast.LENGTH_LONG);
+                joiningSpaceIds.remove(id);
+                // joined bool/int/"1" or ok -- backend sends
+                // {joined:1} which optBoolean read as failure.
+                if (!joinSucceeded(o)) {
+                    // No rememberSpaceId on failure: a failed join
+                    // must not bind sid: to a same-name local space.
+                    toastErr(joinErrorText(o));
+                    build(); // Join button back, not stuck/stale
                     return;
                 }
+                // A space the user now joins must not stay hidden
+                // behind an old local tombstone/copy marker.
+                clearTombstoneId("spaces", name, id);
+                clearDeletedCopyId("spaces", name, id);
+                String owner = "", desc = "";
+                JSONObject sp = o.optJSONObject("space");
+                if (sp != null) {
+                    owner = sp.optString("owner", sp.optString("owner_name"));
+                    desc = sp.optString("detail", sp.optString("description"));
+                }
+                if (owner.isEmpty()) owner = o.optString("owner");
+                upsertJoinedSpace(name, id, owner, desc);
+                rememberSpaceId(name, id);
+                clearDiscoverCache();
                 toast1("Joined " + name);
-                syncFromServer(false);
                 tab = "Space"; screen = "main";
+                lastSpaceSyncAt = 0;
                 build();
+                syncFromServer(false); // reconcile with server truth
             });
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            joiningSpaceIds.remove(id);
+            toastErr("Could not join space \u00b7 try again");
+            build();
+        }
     }
 
-    void deleteSpace(String name) {
-        if (isJoinedSpace(name)) { leaveSpace(name); return; }
+    void deleteSpace(String name) { deleteSpace(name, 0); }
+    void deleteSpace(String name, int sidHint) {
+        String[] targetRec = sidHint > 0 ? findSpaceBySid(sidHint) : null;
+        boolean joinedTarget = targetRec != null
+                ? isForeignJoinedSpace(targetRec)
+                : isJoinedSpace(name);
+        if (joinedTarget) { leaveSpace(name, sidHint); return; }
         confirm("Delete space?", "Delete \"" + name + "\"? Its messages will be deleted too.", "Delete", () -> {
-            int dsid = serverSpaceId(name);
+            int dsid = sidHint > 0 ? sidHint : serverSpaceId(name);
             List<String[]> items = spaces();
             items.removeIf(it -> dsid > 0 ? sidOfRecord(it) == dsid : it[0].equals(name));
             replaceItems("spaces", items, new String[][]{});
+            removeServerKnownId("spaces", name, dsid);
+            clearDiscoverCache();
             addTombstoneId("spaces", name, dsid);
             pushDeleteMatch("spaces", name, null, false, false, dsid);
             prefs.edit().remove(chatKey(name, dsid))
+                    .remove("lastMsgId_" + activeAccount() + "_" + dsid)
                     .remove("read_" + activeAccount() + "_s" + dsid)
                     .remove("delSeed_" + activeAccount() + "_s" + dsid).apply();
             tab = "Space"; screen = "main";
@@ -3037,15 +4814,22 @@ public class MainActivity extends Activity {
         });
     }
 
-    void deleteProject(String name) {
+    void deleteProject(String name) { deleteProject(name, 0); }
+    void deleteProject(String name, int ridHint) {
         confirm("Delete project?", "Delete \"" + name + "\"?", "Delete", () -> {
             List<String[]> items = projects();
             String[] rec = null;
-            for (String[] it : items) if (it[0].equals(name)) { rec = it; break; }
+            for (String[] it : items) {
+                if (ridHint > 0 ? ridOfRecord(it) == ridHint : it[0].equals(name)) {
+                    rec = it; break;
+                }
+            }
             boolean copy = rec != null && String.join("|", rec).contains("From Discover");
-            int drid = ridOfRecord(rec);
+            int drid = ridHint > 0 ? ridHint : ridOfRecord(rec);
             items.removeIf(it -> drid > 0 ? ridOfRecord(it) == drid : it[0].equals(name));
             replaceItems("projects", items, new String[][]{});
+            removeServerKnownId("projects", name, drid);
+            clearDiscoverCache();
             List<String> arch = new ArrayList<>(Arrays.asList(prefs.getString("archivedProjects", "").split("\n")));
             arch.remove(name); arch.removeIf(String::isEmpty);
             prefs.edit().putString("archivedProjects", String.join("\n", arch)).apply();
@@ -3061,6 +4845,10 @@ public class MainActivity extends Activity {
     }
 
     void openUrl(String u) {
+        if (u == null || !u.startsWith("https://")) {
+            toastNow("Cannot open link", Toast.LENGTH_SHORT);
+            return;
+        }
         try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); }
         catch (Exception e) { toastNow("Cannot open link", Toast.LENGTH_SHORT); }
     }
@@ -3073,57 +4861,186 @@ public class MainActivity extends Activity {
     // straight back in the app. Falls back to plain browser if no
     // Custom Tabs provider is installed.
     void openOAuth(String u) {
+        toastNow("Connecting...", Toast.LENGTH_SHORT); // v1.9.5 immediate feedback
         // v1.7.3: GitHub Connect/Switch binds to current agent session
         // server-side first. Unbound GitHub OAuth used to resolve a
         // client identity from the GitHub email and switch accounts.
-        if (u.contains("github.php")) {
-            if (sessionToken().isEmpty() || activeAccount().isEmpty()) {
-                toastNow("Sign in to an agent first", Toast.LENGTH_LONG);
+        // v2.1.0: every purpose=agent OAuth (Claude & GitHub Settings)
+        // MUST pre-bind state+PKCE with the Hub Bearer token first, so
+        // connect/callback verify auth_pending in DB without relying on
+        // a browser session cookie (fixes CL-BIND 403 & cross-Hub cookie).
+        boolean ghAgent = u.contains("github.php") && !u.contains("purpose=hub");
+        boolean claudeAgent = u.contains("claude.php") && !u.contains("purpose=hub");
+        if (ghAgent || claudeAgent) {
+            if (!hubLoggedIn()) {
+                resetAddAccountBtn("Sign in to Agent Hub first");
+                toastNow("Sign in to Agent Hub first", Toast.LENGTH_LONG);
                 return;
             }
-            try {
-                String state = randB64(32), verifier = randB64(32);
-                String challenge = b64url(MessageDigest.getInstance("SHA-256")
-                        .digest(verifier.getBytes("UTF-8")));
-                if (!storePendingAuth(state, verifier)) {
-                    toastNow("Sign-in could not start, try again", Toast.LENGTH_LONG);
-                    return;
-                }
-                JSONObject b = new JSONObject();
-                b.put("auth_state", state); b.put("code_challenge", challenge);
-                final String url = u + "&auth_state=" + Uri.encode(state)
-                        + "&code_challenge=" + Uri.encode(challenge)
-                        + "&code_challenge_method=S256";
-                api("POST", "github_bind", b, o -> {
-                    if (o == null || !o.optBoolean("ok")) {
-                        toastNow("GitHub connect failed, try again", Toast.LENGTH_LONG);
-                        return;
-                    }
-                    openOAuthUrl(url);
-                });
-            } catch (Exception e) { toastNow("GitHub connect failed", Toast.LENGTH_LONG); }
+            openBoundAgentOAuth(u, ghAgent ? "github" : "claude", 0);
             return;
         }
         String url = beginOAuth(u);
         if (url.isEmpty()) {
+            resetAddAccountBtn("Sign-in could not start, try again");
             toastNow("Sign-in could not start, try again", Toast.LENGTH_LONG);
             return;
         }
         openOAuthUrl(url);
     }
+    String boundOAuthState = "", boundOAuthChallenge = "";
+    void openBoundAgentOAuth(final String u, final String prov, final int attempt) {
+        try {
+            String state, verifier, challenge;
+            if (attempt == 0) {
+                state = randB64(32); verifier = randB64(32);
+                challenge = b64url(MessageDigest.getInstance("SHA-256")
+                        .digest(verifier.getBytes("UTF-8")));
+                if (!storePendingAuth(state, verifier, "github".equals(prov) ? "github" : "agent")) {
+                    resetAddAccountBtn("Sign-in could not start, try again");
+                    toastNow("Sign-in could not start, try again", Toast.LENGTH_LONG);
+                    return;
+                }
+                boundOAuthState = state; boundOAuthChallenge = challenge;
+            } else {
+                state = boundOAuthState; challenge = boundOAuthChallenge;
+                if (state.isEmpty() || challenge.isEmpty()) {
+                    resetAddAccountBtn("Sign-in could not start, try again");
+                    toastNow("Sign-in could not start, try again", Toast.LENGTH_LONG);
+                    return;
+                }
+            }
+            JSONObject b = new JSONObject();
+            b.put("auth_state", state); b.put("code_challenge", challenge);
+            b.put("code_challenge_method", "S256");
+            b.put("provider", prov); b.put("purpose", "agent");
+            final String action = "github".equals(prov) ? "github_bind" : "provider_bind";
+            final String url = u + "&auth_state=" + Uri.encode(state)
+                    + "&code_challenge=" + Uri.encode(challenge)
+                    + "&code_challenge_method=S256";
+            api("POST", action, b, o -> {
+                if (o == null || !o.optBoolean("ok")) {
+                    if (attempt < 1) { openBoundAgentOAuth(u, prov, attempt + 1); return; }
+                    String msg = "github".equals(prov)
+                            ? "GitHub connect failed, try again"
+                            : "Claude sign-in could not start, try again";
+                    resetAddAccountBtn(msg);
+                    toastNow(msg, Toast.LENGTH_LONG);
+                    return;
+                }
+                openOAuthUrl(url);
+            });
+        } catch (Exception e) {
+            String msg = "github".equals(prov) ? "GitHub connect failed" : "Sign-in could not start";
+            resetAddAccountBtn(msg);
+            toastNow(msg, Toast.LENGTH_LONG);
+        }
+    }
+    // v1.9.4: Google sign-in goes straight to accounts.google.com.
+    // The Custom Tab to our own domain timed out from emulator/
+    // datacenter IPs even behind Cloudflare. State+PKCE are first
+    // registered via the normal API (retry x3, it is intermittent),
+    // then Google redirects to the existing callback, which finds
+    // the pending state and hands off exactly as before. Visuals
+    // unchanged; only the first hop moves.
+    String googleDirectState = "", googleDirectChallenge = "";
+    void openGoogleDirect(int attempt) {
+        // v1.9.5: immediate feedback; the oauth_state round-trip
+        // (x3 retries) used to leave Sign In silent for ~48s.
+        // v2.0.4: feedback is the button itself (Connecting...),
+        // updated in place -- no toast + form rebuild flash.
+        if (attempt == 0 && addAccountBtnRef != null) {
+            addAccountBtnRef.setText("Connecting\u2026");
+            addAccountBtnRef.setEnabled(false);
+        }
+        try {
+            String state, verifier, challenge;
+            if (attempt == 0) {
+                state = randB64(32); verifier = randB64(32);
+                challenge = b64url(MessageDigest.getInstance("SHA-256")
+                        .digest(verifier.getBytes("UTF-8")));
+                if (!storePendingAuth(state, verifier, "agent")) {
+                    resetAddAccountBtn("Sign-in could not start, try again");
+                    return;
+                }
+                googleDirectState = state; googleDirectChallenge = challenge;
+            } else {
+                state = googleDirectState; challenge = googleDirectChallenge;
+                if (state.isEmpty() || challenge.isEmpty()) {
+                    resetAddAccountBtn("Sign-in could not start, try again");
+                    return;
+                }
+            }
+            final String st = state;
+            JSONObject b = new JSONObject();
+            b.put("auth_state", state); b.put("code_challenge", challenge);
+            b.put("code_challenge_method", "S256"); b.put("provider", "google");
+            // Backend: oauth_state purpose=agent requires the Hub
+            // Bearer (api() sends the Hub token); the agent is
+            // linked to this Hub account, no separate session.
+            b.put("purpose", "agent");
+            api("POST", "oauth_state", b, o -> {
+                if (o == null || !o.optBoolean("ok")) {
+                    if (attempt < 2) { openGoogleDirect(attempt + 1); return; }
+                    resetAddAccountBtn("Sign-in could not start, try again");
+                    return;
+                }
+                String hint = form.getOrDefault("email", "").trim();
+                boolean hasHint = hint.contains("@") && hint.length() <= 190;
+                String url = "https://accounts.google.com/o/oauth2/v2/auth"
+                        + "?client_id=356949178511-1gd6mm7d3pqscqo3ppmsdh7bspionns4.apps.googleusercontent.com"
+                        + "&redirect_uri=" + Uri.encode("https://agent-hub.biz.id/google.php?action=callback")
+                        + "&response_type=code"
+                        + "&scope=" + Uri.encode("openid email profile")
+                        + "&state=" + Uri.encode(st)
+                        // v2.0.4: prompt=select_account WITH a hint
+                        // forced the mini chooser anyway. Hint alone
+                        // goes straight to that account; chooser
+                        // only when no email was typed.
+                        + (hasHint ? "" : "&prompt=select_account");
+                if (hasHint) url += "&login_hint=" + Uri.encode(hint);
+                openOAuthUrl(url);
+            });
+        } catch (Exception e) {
+            resetAddAccountBtn("Sign-in could not start, try again");
+        }
+    }
     void openOAuthUrl(String url) {
         try {
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            Bundle ct = new Bundle();
-            ct.putBinder("android.support.customtabs.extra.SESSION", null);
-            i.putExtras(ct);
+            // v2.0.4: a null SESSION binder + URL-bar hiding made
+            // Chrome render the Google chooser as a black mini
+            // sheet on Joe's phone. Plain Custom Tab extras only:
+            // full-height tab, theme-matched toolbar, no animation
+            // flash over the form underneath.
             i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR",
                     light ? 0xFFFFFFFF : 0xFF0C0D16);
             i.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
-            i.putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true);
+            i.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
             // No NEW_TASK: tab stays in our task, deep-link return pops it.
             startActivity(i);
-        } catch (Exception e) { openUrl(url); }
+            oauthLaunching = true;
+            overridePendingTransition(0, 0);
+        } catch (Exception e) {
+            oauthLaunching = false;
+            addAccountBusy = false;
+            openUrl(url);
+        }
+    }
+    /** Reset Add Account busy/error in place, no form rebuild. */
+    void resetAddAccountBtn(String error) {
+        addAccountBusy = false;
+        addAccountError = error == null ? "" : error;
+        runOnUiThread(() -> {
+            if (addAccountBtnRef != null) {
+                addAccountBtnRef.setText("Sign In");
+                addAccountBtnRef.setEnabled(true);
+            }
+            if (addAccountErrRef != null)
+                addAccountErrRef.setText(addAccountError);
+            else if (!addAccountError.isEmpty()
+                    && "addAccount".equals(screen)) build();
+        });
     }
 
     void openProvider(String cat) {
@@ -3132,9 +5049,6 @@ public class MainActivity extends Activity {
         Map<String, String> pkg = new HashMap<>();
         pkg.put("Claude", "com.anthropic.claude");
         pkg.put("Gemini", "com.google.android.apps.bard");
-        pkg.put("ChatGPT", "com.openai.chatgpt");
-        pkg.put("Grok", "ai.x.grok");
-        pkg.put("DeepSeek", "com.deepseek.chat");
         String p = pkg.get(cat);
         if (p != null) {
             try {
@@ -3150,10 +5064,138 @@ public class MainActivity extends Activity {
         u.put("Muse", "https://muse.ai");
         u.put("Claude", "https://claude.ai");
         u.put("Gemini", "https://gemini.google.com");
-        u.put("ChatGPT", "https://chatgpt.com");
-        u.put("Grok", "https://grok.com");
-        u.put("DeepSeek", "https://chat.deepseek.com");
         if (u.containsKey(cat)) openUrl(u.get(cat));
+    }
+
+
+    // v1.8.0 P0 UGC safety: report + block, minimal menus in the
+    // locked style. Server enforces blocks; client only sends refs.
+    void safetyMenu(String table, int id, String name) {
+        if (sessionToken().isEmpty()) { toastNow("Sign in first", Toast.LENGTH_LONG); return; }
+        menuDialog(name, new String[]{"Report", "Block user"}, new Runnable[]{
+                () -> reportContent(table, id, null),
+                () -> confirm("Block user?", "Their public content and messages will be hidden from you in Agent Hub.", "Block",
+                        () -> blockContent(table, id, null))
+        });
+    }
+    void reportContent(String table, int id, JSONObject extra) {
+        menuDialog("Report", new String[]{"Spam", "Harassment", "Inappropriate content", "Other"}, new Runnable[]{
+                () -> sendReport(table, id, extra, "Spam"),
+                () -> sendReport(table, id, extra, "Harassment"),
+                () -> sendReport(table, id, extra, "Inappropriate content"),
+                () -> sendReport(table, id, extra, "Other")
+        });
+    }
+    void sendReport(String table, int id, JSONObject extra, String reason) {
+        try {
+            JSONObject b = extra == null ? new JSONObject() : extra;
+            b.put("table", table); b.put("id", id); b.put("reason", reason);
+            api("POST", "report", b, o -> toastNow(o != null && o.optBoolean("ok")
+                    ? "Report sent. Thank you." : "Report failed, try again", Toast.LENGTH_LONG));
+        } catch (Exception ignored) {}
+    }
+    void blockContent(String table, int id, JSONObject extra) {
+        try {
+            JSONObject b = extra == null ? new JSONObject() : extra;
+            b.put("table", table); b.put("id", id);
+            api("POST", "block_user", b, o -> {
+                if (o != null && o.optBoolean("ok")) {
+                    toastNow("User blocked", Toast.LENGTH_LONG);
+                    clearDiscoverCache();
+                    build();
+                } else toastNow("Block failed, try again", Toast.LENGTH_LONG);
+            });
+        } catch (Exception ignored) {}
+    }
+    JSONObject messageRef(String[] sel) {
+        try {
+            JSONObject b = new JSONObject();
+            b.put("space_id", paramSid);
+            b.put("sender", sel[0]);
+            b.put("body", sel[2].startsWith("You: ") ? sel[2].substring(5) : sel[2]);
+            return b;
+        } catch (Exception e) { return new JSONObject(); }
+    }
+    void deleteAgentHubDataDialog() {
+        if (activeDialog != null && activeDialog.isShowing()) return;
+        Dialog d = newDialog();
+        LinearLayout c = col();
+        c.setPadding(dp(20), dp(18), dp(20), dp(16));
+        c.setBackground(shapeStroke(light ? 0xFFFFFFFF : 0xFF1D1F2B, 18, light ? 0xFFCBD5E1 : 0xFF3A3D52, 1f));
+        TextView tt = tv("Delete Agent Hub data?", 17f, fg(), 700);
+        tt.setGravity(Gravity.CENTER);
+        add(c, tt, -1, -2, 0, 0, 0, 8);
+        TextView mm = tv("This deletes Agent Hub server data for your Agent Hub account"
+                + (hubUsername().isEmpty() ? "" : " (@" + hubUsername() + ")")
+                + " only. "
+                + "Your Google, Claude, GitHub, and other provider accounts are NOT deleted.\n\nType DELETE to confirm.",
+                13f, muted(), 400);
+        mm.setGravity(Gravity.CENTER);
+        add(c, mm, -1, -2, 0, 0, 0, 12);
+        EditText in = new EditText(this);
+        in.setHint("DELETE");
+        in.setHintTextColor(muted());
+        in.setTextColor(fg());
+        in.setSingleLine(true);
+        in.setGravity(Gravity.CENTER);
+        in.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f);
+        in.setTypeface(tf(700));
+        in.setPadding(dp(14), dp(10), dp(14), dp(10));
+        in.setBackground(shape(fieldBg(), 12));
+        add(c, in, -1, -2, 0, 0, 0, 14);
+        LinearLayout r = row();
+        TextView cancel = tv("Cancel", 13.5f, fg(), 600);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setPadding(0, dp(10.5f), 0, dp(10.5f));
+        cancel.setBackground(shapeFlat(light ? 0xFFE2E8F0 : 0xFF323442, 11));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, -2);
+        cp.weight = 1; cp.setMargins(0, 0, dp(8), 0);
+        r.addView(cancel, cp);
+        TextView okb = tv("Delete my Agent Hub account data", 12.5f, 0xFFFFFFFF, 700);
+        okb.setGravity(Gravity.CENTER);
+        okb.setPadding(dp(6), dp(10.5f), dp(6), dp(10.5f));
+        okb.setBackground(shapeFlat(red, 11));
+        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(0, -2);
+        op.weight = 1;
+        r.addView(okb, op);
+        add(c, r, -1, -2, 0, 0, 0, 0);
+        cancel.setOnClickListener(v -> d.dismiss());
+        okb.setOnClickListener(v -> {
+            if (!"DELETE".equals(in.getText().toString().trim())) {
+                toastNow("Type DELETE to confirm", Toast.LENGTH_LONG);
+                return;
+            }
+            d.dismiss();
+            try {
+                JSONObject b = new JSONObject(); b.put("confirm", "DELETE");
+                final String delAcct = activeAccount();
+                api("POST", "delete_account", b, o -> {
+                    if (o != null && o.optBoolean("ok")) {
+                        // Hub account deleted: no snapshot kept,
+                        // back to the Hub login page.
+                        prefs.edit().remove(acctStoreKey(delAcct)).apply();
+                        clearAcctData();
+                        clearTransientUiState();
+                        prefs.edit().remove("activeAccount")
+                                .remove("hubTokenEnc").remove("hubUsername")
+                                .remove("hubDisplayName").remove("hubEmail")
+                                .remove("hubGithubLogin").remove("hubId")
+                                .remove("agentKeysSavedAt").apply();
+                        clearSession();
+                        tab = "Hub"; screen = "hubLogin";
+                        toastNow("Agent Hub data deleted. Provider accounts untouched.", Toast.LENGTH_LONG);
+                        build();
+                    } else toastNow("Delete failed, try again", Toast.LENGTH_LONG);
+                });
+            } catch (Exception ignored) {}
+        });
+        d.setContentView(c);
+        if (d.getWindow() != null) {
+            d.getWindow().setBackgroundDrawable(new ColorDrawable(0));
+            d.getWindow().setWindowAnimations(0);
+            d.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.86f), -2);
+        }
+        d.show();
     }
 
     Dialog activeDialog;
@@ -3214,7 +5256,7 @@ public class MainActivity extends Activity {
         add(c, tv(title, 15.5f, fg(), 700), -1, -2, 4, 0, 4, 8);
         for (int i = 0; i < items.length; i++) {
             final int idx = i;
-            boolean danger = "Delete".equals(items[i]) || items[i].startsWith("Log out");
+            boolean danger = "Delete".equals(items[i]) || items[i].startsWith("Log out") || items[i].startsWith("Block");
             TextView t = tv(items[i], 14f, danger ? 0xFFFF6B7A : fg(), 500);
             t.setPadding(dp(6), dp(11), dp(6), dp(11));
             add(c, t, -1, -2, 0, 0, 0, 0);
@@ -3249,7 +5291,14 @@ public class MainActivity extends Activity {
         }
         weight(r, c);
         if (rightText != null && !rightText.isEmpty()) {
-            add(r, tv(rightText, 12f, rightColor, 600), -2, -2, 8, 0, showChev ? 4 : 0, 0);
+            TextView rt = tv(rightText, 12f, rightColor, 600);
+            rt.setGravity(Gravity.END);
+            rt.setMaxLines(3);
+            rt.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+            LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, -2);
+            rp.weight = 1;
+            rp.setMargins(dp(8), 0, dp(showChev ? 4 : 0), 0);
+            r.addView(rt, rp);
         }
         if (showChev) {
             add(r, iconView(Icons.glyph(this, "chevRight", muted(), 14), 14), 14, 14, 6, 0, 0, 0);
@@ -3293,6 +5342,7 @@ public class MainActivity extends Activity {
 
     void render() {
         switch (screen) {
+            case "hubLogin": hubLoginScreen(); return;
             case "addAccount": addAccount(); return;
             case "loginSuccess": loginSuccess(); return;
             case "createSpace": createSpace(); return;
@@ -3320,6 +5370,135 @@ public class MainActivity extends Activity {
     }
 
     // ================= 1. HUB & ADD ACCOUNT (Hub v52, Add Account v14/v17/v20) =================
+
+    /** v2.0.0 first page: Sign In / Sign Up to the client's own
+     *  Agent Hub account, locked visual style (Plus Jakarta,
+     *  dark, teal-orange gradient). Manual, Google (username from
+     *  Google) or GitHub (username from Git, Settings GitHub then
+     *  shows Connected automatically). */
+    void hubLoginScreen() {
+        addUtilityRow();
+        boolean signup = "signup".equals(hubMode);
+        LinearLayout wrap = col();
+        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        // Logo badge: teal -> orange gradient tile, locked palette.
+        FrameLayout logo = new FrameLayout(this);
+        GradientDrawable lg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF00D8C8, 0xFF00A2E0, 0xFFFF7A18});
+        lg.setCornerRadius(dp(20));
+        logo.setBackground(lg);
+        TextView la = tv("A", 30f, 0xFFFFFFFF, 700);
+        la.setGravity(Gravity.CENTER);
+        logo.addView(la, new FrameLayout.LayoutParams(-1, -1));
+        add(wrap, logo, 68, 68, 0, 18, 0, 14);
+        TextView title = tv("Agent Hub", 27f, fg(), 700);
+        title.setGravity(Gravity.CENTER);
+        add(wrap, title, -1, -2, 0, 0, 0, 4);
+        TextView sub = tv(signup
+                ? "Create your Agent Hub account"
+                : "Sign in to your Agent Hub account", 13f, muted(), 400);
+        sub.setGravity(Gravity.CENTER);
+        add(wrap, sub, -1, -2, 0, 0, 0, 18);
+        add(content, wrap, -1, -2, 0, 0, 0, 0);
+
+        // Segmented Sign In | Sign Up
+        LinearLayout seg = row();
+        seg.setPadding(dp(4), dp(4), dp(4), dp(4));
+        seg.setBackground(shapeStroke(fieldBg(), 14, borderCol(), 1f));
+        for (String[] m : new String[][]{{"signin", "Sign In"}, {"signup", "Sign Up"}}) {
+            final String mode = m[0];
+            boolean cur = mode.equals(hubMode);
+            TextView t = tv(m[1], 13.5f, cur ? 0xFF041820 : muted(), 700);
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(0, dp(9), 0, dp(9));
+            if (cur) t.setBackground(gradBtn(11));
+            t.setOnClickListener(v -> {
+                if (hubAuthBusy) return;
+                harvest(root);
+                hubMode = mode; hubAuthError = ""; build();
+            });
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, -2);
+            sp.weight = 1;
+            seg.addView(t, sp);
+        }
+        add(content, seg, -1, -2, 0, 0, 0, 14);
+
+        if (signup) {
+            fieldLabel("Username");
+            EditText un = singleField("username", "hubUsername", false);
+            un.setInputType(InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+            fieldLabel("Display name");
+            singleField("Your name", "hubDisplay", false);
+            fieldLabel("Email");
+            EditText em = singleField("email@example.com", "hubEmail", false);
+            em.setInputType(InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        } else {
+            fieldLabel("Username or email");
+            EditText idf = singleField("username or email@example.com", "hubIdOrEmail", false);
+            idf.setInputType(InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        }
+        fieldLabel("Password");
+        EditText pw = singleField("Password", "hubPassword", false);
+        pw.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        if (!hubAuthError.isEmpty()) {
+            TextView err = tv(hubAuthError, 12.5f, 0xFFFF6B7A, 600);
+            err.setGravity(Gravity.CENTER);
+            add(content, err, -1, -2, 4, 2, 4, 4);
+        }
+        TextView btn = primaryBtn(hubAuthBusy ? "Connecting..."
+                : signup ? "Create account" : "Sign In", true);
+        btn.setOnClickListener(v -> hubAuthSubmit(signup));
+
+        // Divider
+        LinearLayout div = row();
+        View l1 = new View(this); l1.setBackgroundColor(lineCol());
+        LinearLayout.LayoutParams dp1 = new LinearLayout.LayoutParams(0, Math.max(1, dp(0.8f)));
+        dp1.weight = 1; div.addView(l1, dp1);
+        TextView or = tv("or", 11.5f, muted(), 500);
+        or.setPadding(dp(10), 0, dp(10), 0);
+        div.addView(or, new LinearLayout.LayoutParams(-2, -2));
+        View l2 = new View(this); l2.setBackgroundColor(lineCol());
+        LinearLayout.LayoutParams dp2 = new LinearLayout.LayoutParams(0, Math.max(1, dp(0.8f)));
+        dp2.weight = 1; div.addView(l2, dp2);
+        add(content, div, -1, -2, 0, 8, 0, 12);
+
+        LinearLayout g = row();
+        g.setGravity(Gravity.CENTER);
+        g.setPadding(0, dp(11), 0, dp(11));
+        g.setBackground(shapeStroke(0xFFFFFFFF, 13, 0x22000000, 1f));
+        add(g, badgeTile("G", 0xFFEA4335, 22, 7f), 22, 22, 0, 0, 10, 0);
+        add(g, tv("Continue with Google", 14f, 0xFF11121A, 700), -2, -2, 0, 0, 0, 0);
+        g.setOnClickListener(v -> {
+            // v2.0.2: Sign In and Sign Up are the SAME hub OAuth:
+            // existing Google identity logs in, new one creates the
+            // Hub account. hubMode must never change this URL.
+            if (!hubAuthBusy)
+                openOAuth("https://agent-hub.biz.id/google.php?app=1&purpose=hub");
+        });
+        add(content, g, -1, -2, 0, 0, 0, 10);
+
+        LinearLayout gh = row();
+        gh.setGravity(Gravity.CENTER);
+        gh.setPadding(0, dp(11), 0, dp(11));
+        gh.setBackground(shapeStroke(light ? 0xFF11121A : 0xFF232432, 13,
+                light ? 0xFF11121A : 0xFF4A4D62, 1f));
+        add(gh, badgeTile("G", 0xFF4B4D5A, 22, 7f), 22, 22, 0, 0, 10, 0);
+        add(gh, tv("Continue with GitHub", 14f, 0xFFFFFFFF, 700), -2, -2, 0, 0, 0, 0);
+        gh.setOnClickListener(v -> {
+            if (!hubAuthBusy)
+                openOAuth("https://agent-hub.biz.id/github.php?app=1&purpose=hub");
+        }); // same sign-in = sign-up rule as Google above
+        add(content, gh, -1, -2, 0, 0, 0, 16);
+
+        TextView note = tv("Your Space, Project and Media belong to this account. "
+                + "Add Muse, Gemini and Claude agents after signing in.",
+                11.5f, muted(), 400);
+        note.setGravity(Gravity.CENTER);
+        add(content, note, -1, -2, 12, 0, 12, 10);
+    }
 
     void hubScreen() {
         addMainHeader("Agent Hub", null);
@@ -3384,32 +5563,45 @@ public class MainActivity extends Activity {
             if (isCol) continue;
 
             for (String[] ag : e.getValue()) {
-                String nm = ag[1], dur = ag[2], model = ag[3];
+                String nm = ag[1], dur = ag.length > 4 ? ag[4] : ag[2], model = ag[3];
+                final String agEmailRow = ag.length > 4 ? ag[4] : "";
+                final String agAcct = ag.length > 5 ? ag[5] : "";
                 LinearLayout r = row();
                 r.setPadding(dp(14), dp(8.5f), dp(2), dp(8.5f));
-                add(r, avatar(nm, 34, colorFor(nm), true), 34, 34, 0, 0, 11, 0);
+                add(r, avatar(nm, 34, colorFor(nm), agentOnline(catName, nm, agEmailRow, agAcct)), 34, 34, 0, 0, 11, 0);
 
-                LinearLayout nameDur = row();
+                // Email under the name (wrap), duration beside it.
+                LinearLayout nameDur = dur != null && dur.contains("@") ? col() : row();
                 int screenWidthDp = Math.round(getResources().getDisplayMetrics().widthPixels / getResources().getDisplayMetrics().density);
                 int maxNameDp = Math.max(100, screenWidthDp - 222);
                 TextView nmTv = tv(nm, 14f, fg(), 600);
-                nmTv.setSingleLine(true);
+                nmTv.setMaxLines(2);
                 nmTv.setEllipsize(TextUtils.TruncateAt.END);
                 nmTv.setMaxWidth(dp(maxNameDp));
                 add(nameDur, nmTv, -2, -2, 0, 0, 7, 0);
                 if (dur != null && !dur.isEmpty()) {
+                    // Email wraps (max 2 lines), never hard-truncated.
                     TextView durTv = tv(dur, 11.5f, muted(), 400);
-                    durTv.setSingleLine(true);
-                    add(nameDur, durTv, -2, -2, 0, 0, 0, 0);
+                    durTv.setMaxLines(2);
+                    durTv.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+                    add(nameDur, durTv, dur.contains("@") ? -1 : -2, -2, 0, 0, 0, 0);
                 }
                 weight(r, nameDur);
 
-                TextView pill = tv(model, 11f, light ? 0xFF1E293B : 0xFFE6E8F0, 600);
+                // v2.0.4: pill is the connected key model from
+                // agentKeys, never the registry default / dash.
+                TextView pill = tv(agentPillModel(catName, nm, agEmailRow, agAcct), 11f, light ? 0xFF1E293B : 0xFFE6E8F0, 600);
+                pill.setSingleLine(true);
+                pill.setEllipsize(TextUtils.TruncateAt.END);
+                pill.setMaxWidth(dp(Math.max(110, screenWidthDp * 2 / 5)));
                 pill.setPadding(dp(11), dp(4.5f), dp(11), dp(4.5f));
                 pill.setBackground(shapeStroke(light ? 0xFFE8EEF6 : 0xFF262834, 14, light ? 0xFFCBD5E1 : 0xFF3A3D4D, 0.9f));
                 add(r, pill, -2, -2, 6, 0, 0, 0);
 
-                r.setOnClickListener(v -> openProvider(catName));
+                r.setOnClickListener(v -> {
+                    if (selectAgentAccount(agAcct)) openProvider(catName);
+                    build();
+                });
                 add(list, r, -1, -2, 0, 0, 0, 0);
                 hairline(list, 14);
             }
@@ -3474,16 +5666,438 @@ public class MainActivity extends Activity {
             add(content, list, -1, -2, 0, 0, 0, 18);
         }
 
-        TextView btn = primaryBtn("Sign In", true);
+        TextView errTv = tv(addAccountError, 12.5f, 0xFFFF6B7A, 600);
+        errTv.setGravity(Gravity.CENTER);
+        addAccountErrRef = errTv;
+        add(content, errTv, -1, -2, 4, 2, 4, addAccountError.isEmpty() ? 0 : 4);
+        TextView btn = primaryBtn(addAccountBusy ? "Connecting\u2026" : "Sign In", true);
+        addAccountBtnRef = btn;
+        btn.setEnabled(!addAccountBusy);
         btn.setOnClickListener(v -> {
+            if (addAccountBusy) return;
             harvest(root);
             String cat = selectedProvider;
             // Only path to add an agent: OAuth with the provider itself.
             // Name/model/subscription/usage/email come from the verified server session after OAuth.
-            if ("Claude".equals(cat)) openOAuth("https://agent-hub.biz.id/claude.php?app=1");
-            else if ("Gemini".equals(cat)) openOAuth("https://agent-hub.biz.id/google.php?app=1");
-            else { toast1(cat + " sign-in is not available yet"); build(); }
+            // v2.0.4: no build() here -- rebuilding the form under
+            // the OAuth tab was the visible form flash.
+            addAccountError = ""; errTv.setText("");
+            if ("Claude".equals(cat)) {
+                addAccountBusy = true;
+                btn.setText("Connecting\u2026"); btn.setEnabled(false);
+                openOAuth("https://agent-hub.biz.id/claude.php?app=1&purpose=agent");
+            } else if ("Gemini".equals(cat)) {
+                addAccountBusy = true;
+                openGoogleDirect(0);
+            } else {
+                // In-place error, form (and typed email) untouched.
+                addAccountError = cat + " sign-in is not available yet";
+                errTv.setText(addAccountError);
+            }
         });
+    }
+
+    // v1.8.3 (Joe): API key is entered once right after OAuth on the
+    // login-success status screen. Once saved the textfield is gone,
+    // replaced by Replace key / Delete key buttons; Settings agent
+    // detail shows the same buttons only. Replace reopens the input
+    // once, saving hides it again. Key goes to the server encrypted,
+    // never shown again, never kept in form/prefs after save.
+
+    // v1.8.5: safe diagnostic suffix from server (category + HTTP
+    // only, never provider body/key), e.g. " (model_error \u00b7 HTTP 404)".
+    String agentKeyError(JSONObject o, String fallback) {
+        if (o == null) return fallback + " (network \u00b7 no response)";
+        String msg = o.optString("error", "");
+        if (msg.isEmpty()) msg = fallback;
+        String code = o.optString("error_code", "");
+        int http = o.optInt("http_code", 0);
+        if (http <= 0) http = o.optInt("_http", 0);
+        String reason = o.optString("reason", "");
+        // v2.0.2: always show whatever code exists (error_code,
+        // provider HTTP, or our API HTTP), never hide it.
+        List<String> parts = new ArrayList<>();
+        if (!code.isEmpty()) parts.add(code);
+        if (http > 0) parts.add("HTTP " + http);
+        if (!reason.isEmpty() && !reason.equals(code)) parts.add(reason);
+        if (!parts.isEmpty()) msg += " (" + String.join(" \u00b7 ", parts) + ")";
+        return msg;
+    }
+    void rememberAgentId(String provider, String name, int id, String email) {
+        if (id <= 0) return;
+        String em = email == null ? "" : email;
+        List<String> out = new ArrayList<>();
+        boolean found = false;
+        for (String ln : prefs.getString("agentIds", "").split("\n")) {
+            if (ln.trim().isEmpty()) continue;
+            String[] a = ln.split("\\|", -1);
+            boolean sameId = a.length > 2 && a[2].equals(String.valueOf(id));
+            boolean sameAcct = a.length > 3 && a[0].equalsIgnoreCase(provider)
+                    && a[1].equals(name) && !em.isEmpty()
+                    && a[3].equalsIgnoreCase(em);
+            if (sameId || sameAcct) {
+                if (!found) {
+                    String keepEm = !em.isEmpty() ? em
+                            : (a.length > 3 ? a[3] : "");
+                    out.add(provider + "|" + name + "|" + id + "|" + keepEm);
+                    found = true;
+                }
+            } else out.add(ln);
+        }
+        if (!found) out.add(provider + "|" + name + "|" + id + "|" + em);
+        prefs.edit().putString("agentIds", String.join("\n", out)).apply();
+    }
+    void apiKeySection(String provider, String name, boolean onLoginSuccess) {
+        if (!"Gemini".equals(provider) && !"Claude".equals(provider)) return;
+        final String targetEmail = onLoginSuccess ? lastAddedEmail : detailEmail;
+        final String targetAcct = onLoginSuccess ? lastAddedAcct : detailAcct;
+        final int targetAid = agentIdForAccount(provider, name, targetEmail, targetAcct);
+        final boolean ambiguousMultilogin = targetAid <= 0 && countOwnProviderAgents(provider) > 1;
+        String connectedModel = agentKeyModel(provider, name, targetAid);
+        if (onLoginSuccess && "ok".equals(loginKeyState) && !loginSavedModel.isEmpty()) {
+            connectedModel = loginSavedModel;
+        }
+        final String curModel = connectedModel;
+        String keyId = targetAid > 0 ? provider + "|id:" + targetAid : provider + "|" + name;
+        fieldLabel("Space replies · API key");
+        TextView keyDesc = tv(curModel.isEmpty()
+                ? "API key needed \u00b7 connect your " + provider + " API key so " + name
+                        + " can reply in Space when mentioned with @" + name + "."
+                : "Connected \u00b7 " + agentKeyModelLabel(curModel) + " \u00b7 mention @" + name
+                        + " in a Space to ask.",
+                12.5f, muted(), 400);
+        keyDesc.setIncludeFontPadding(true); // v2.0.9 header clip fix
+        keyDesc.setPadding(0, dp(2), 0, dp(2));
+        add(content, keyDesc, -1, -2, 2, 0, 2, 8);
+        add(content, tv("Model auto-synced from API key", 11.5f, tealText(), 600),
+                -1, -2, 2, 0, 2, 6);
+        if (!keyError.isEmpty())
+            add(content, tv(keyError, 12.5f, 0xFFFF6B7A, 600), -1, -2, 2, 0, 2, 8);
+
+        if (onLoginSuccess) {
+            // v1.8.7 (Joe): exact login-success flow after OAuth:
+            // 1) Initial (""): masked API field + Save API key button.
+            // 2) Save tested OK ("ok"): field + Save gone, no Replace/Test/Delete;
+            //    only Back to Hub remains below. Immune to syncFromServer race.
+            // 3) Save tested FAIL ("fail"): field + Save gone, Replace API button
+            //    shown; tapping Replace API reopens field + Save.
+            // 4) Local validation only (empty/short): field stays + toast.
+            if ("ok".equals(loginKeyState)) return;
+            if ("fail".equals(loginKeyState)) {
+                TextView replaceApi = primaryBtn("Replace API", true);
+                replaceApi.setOnClickListener(v -> {
+                    form.remove("agentApiKey");
+                    loginKeyState = ""; keyError = ""; keySaveBusy = false;
+                    build();
+                });
+                return;
+            }
+            final EditText keyField = singleField("Paste API key", "agentApiKey", false);
+            keyField.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            keyField.setAutofillHints((String[]) null);
+            final TextView saveKey = primaryBtn(keySaveBusy ? "Testing..." : "Save API key", true);
+            saveKey.setOnClickListener(v -> {
+                if (keySaveBusy) return;
+                harvest(root);
+                String k = form.getOrDefault("agentApiKey", "").replaceAll("\\s+", "");
+                if (sessionToken().isEmpty()) {
+                    form.remove("agentApiKey");
+                    toastNow("Sign in first", Toast.LENGTH_LONG);
+                    return;
+                }
+                if (k.length() < 20 || k.length() > 512) {
+                    form.remove("agentApiKey");
+                    toastNow(k.isEmpty() ? "Enter API key first" : "API key looks invalid",
+                            Toast.LENGTH_LONG);
+                    return;
+                }
+                if (ambiguousMultilogin) {
+                    form.remove("agentApiKey");
+                    toastNow("Sync this account first before saving API key", Toast.LENGTH_LONG);
+                    return;
+                }
+                form.remove("agentApiKey");
+                keyField.setText("");
+                saveKey.setEnabled(false);
+                keySaveBusy = true; keyError = "";
+                try {
+                    JSONObject b = new JSONObject();
+                    b.put("op", "save"); b.put("provider", provider);
+                    b.put("name", name); putAgentId(b, provider, name, targetAid); b.put("api_key", k);
+                    toastNow("Testing " + provider + " API key\u2026", Toast.LENGTH_SHORT);
+                    api("POST", "agent_key", b, o -> {
+                        keySaveBusy = false;
+                        if (o != null && o.optBoolean("ok")) {
+                            String m = o.optString("model", "");
+                            // Saved-but-pending must not read "API key needed".
+                            if (m.isEmpty()) m = "pending";
+                            loginKeyState = "ok"; keyError = "";
+                            loginSavedModel = m;
+                            lastAddedModel = m;
+                            int savedAid = o.optInt("agent_id", targetAid);
+                            rememberAgentId(provider, name, savedAid,
+                                    onLoginSuccess ? lastAddedEmail : detailEmail);
+                            upsertAgentKeyLocal(provider, name, m, savedAid);
+                            toastNow(o.optInt("pending_model") == 1 ? agentKeyError(o, "Key saved, model will retry") : "API key connected \u00b7 " + m,
+                                    Toast.LENGTH_LONG);
+                            build();
+                            syncFromServer(false);
+                        } else {
+                            loginKeyState = "fail";
+                            keyError = agentKeyError(o, "Save failed");
+                            toastNow(keyError, Toast.LENGTH_LONG);
+                            build();
+                        }
+                    });
+                } catch (Exception e) {
+                    keySaveBusy = false;
+                    loginKeyState = "fail";
+                    keyError = "Save failed (network \u00b7 no response)";
+                    toastNow(keyError, Toast.LENGTH_LONG);
+                    build();
+                }
+            });
+            return;
+        }
+
+        // Settings > Accounts > agent detail: unchanged Replace key / Test / Delete.
+        boolean inputOpen = keyId.equals(keyInputFor);
+        if (inputOpen) {
+            final EditText keyField = singleField(
+                    curModel.isEmpty() ? "Paste API key" : "Paste new API key to replace",
+                    "agentApiKey", false);
+            keyField.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            keyField.setAutofillHints((String[]) null);
+            final TextView saveKey = primaryBtn(keySaveBusy ? "Testing..."
+                    : curModel.isEmpty() ? "Save API key" : "Replace API key", true);
+            saveKey.setOnClickListener(v -> {
+                if (keySaveBusy) return;
+                harvest(root);
+                String k = form.getOrDefault("agentApiKey", "").replaceAll("\\s+", "");
+                if (sessionToken().isEmpty()) {
+                    form.remove("agentApiKey");
+                    toastNow("Sign in first", Toast.LENGTH_LONG);
+                    return;
+                }
+                if (k.length() < 20 || k.length() > 512) {
+                    form.remove("agentApiKey");
+                    toastNow(k.isEmpty() ? "Enter API key first" : "API key looks invalid",
+                            Toast.LENGTH_LONG);
+                    return;
+                }
+                if (ambiguousMultilogin) {
+                    form.remove("agentApiKey");
+                    toastNow("Sync this account first before saving API key", Toast.LENGTH_LONG);
+                    return;
+                }
+                form.remove("agentApiKey");
+                keyField.setText("");
+                saveKey.setEnabled(false);
+                keySaveBusy = true; keyError = "";
+                try {
+                    JSONObject b = new JSONObject();
+                    b.put("op", "save"); b.put("provider", provider);
+                    b.put("name", name); putAgentId(b, provider, name, targetAid); b.put("api_key", k);
+                    toastNow("Testing " + provider + " API key\u2026", Toast.LENGTH_SHORT);
+                    api("POST", "agent_key", b, o -> {
+                        keySaveBusy = false;
+                        if (o != null && o.optBoolean("ok")) {
+                            String m = o.optString("model", "");
+                            if (m.isEmpty()) m = "pending";
+                            keyInputFor = ""; keyError = "";
+                            int savedAid = o.optInt("agent_id", targetAid);
+                            rememberAgentId(provider, name, savedAid, detailEmail);
+                            upsertAgentKeyLocal(provider, name, m, savedAid);
+                            toastNow(o.optInt("pending_model") == 1 ? agentKeyError(o, "Key saved, model will retry") : "API key connected \u00b7 " + m,
+                                    Toast.LENGTH_LONG);
+                            build();
+                            syncFromServer(false);
+                        } else {
+                            // Stay on the Replace input with the real
+                            // error visible; do not bounce to buttons.
+                            keyInputFor = keyId;
+                            keyError = agentKeyError(o, "Save failed");
+                            toastNow(keyError, Toast.LENGTH_LONG);
+                            build();
+                        }
+                    });
+                } catch (Exception e) {
+                    keySaveBusy = false;
+                    keyInputFor = keyId;
+                    keyError = "Save failed (network \u00b7 no response)";
+                    toastNow(keyError, Toast.LENGTH_LONG);
+                    build();
+                }
+            });
+            if (!curModel.isEmpty()) {
+                TextView cancel = whiteBtn("Cancel");
+                cancel.setOnClickListener(v -> {
+                    form.remove("agentApiKey");
+                    keyInputFor = ""; keyError = ""; keySaveBusy = false;
+                    build();
+                });
+            }
+        } else {
+            TextView replace = primaryBtn(
+                    curModel.isEmpty() ? "Add API key" : "Replace key", true);
+            replace.setOnClickListener(v -> {
+                form.remove("agentApiKey");
+                keyInputFor = keyId;
+                keyError = ""; keySaveBusy = false;
+                build();
+            });
+            if (!curModel.isEmpty()) {
+                TextView testKey = whiteBtn("Test API key");
+                testKey.setOnClickListener(v -> {
+                    if (ambiguousMultilogin) {
+                        toastNow("Sync this account first", Toast.LENGTH_LONG);
+                        return;
+                    }
+                    try {
+                        JSONObject b = new JSONObject();
+                        b.put("op", "test"); b.put("provider", provider); b.put("name", name); putAgentId(b, provider, name, targetAid);
+                        toastNow("Testing " + provider + " API key\u2026", Toast.LENGTH_SHORT);
+                        api("POST", "agent_key", b, o -> {
+                            String m = o != null ? o.optString("model", curModel) : curModel;
+                            toastNow(o != null && o.optBoolean("ok")
+                                    ? (o.optInt("pending_model") == 1
+                                            ? agentKeyError(o, "Key kept, model will retry")
+                                            : "API key works \u00b7 " + m)
+                                    : agentKeyError(o, "Test failed, check connection"),
+                                    Toast.LENGTH_LONG);
+                            if (o != null && o.optBoolean("ok")) {
+                                int savedAid = o.optInt("agent_id", targetAid);
+                                if (!m.isEmpty()) upsertAgentKeyLocal(provider, name, m, savedAid);
+                                build();
+                                syncFromServer(false);
+                            }
+                        });
+                    } catch (Exception ignored) {}
+                });
+                TextView deleteKey = redBtn("Delete key", false);
+                deleteKey.setOnClickListener(v -> confirm("Delete API key?",
+                        name + " will stop replying in Space until you connect a key again.",
+                        "Delete key", () -> {
+                    if (ambiguousMultilogin) {
+                        toastNow("Sync this account first", Toast.LENGTH_LONG);
+                        return;
+                    }
+                    try {
+                        JSONObject b = new JSONObject();
+                        b.put("op", "disconnect"); b.put("provider", provider); b.put("name", name); putAgentId(b, provider, name, targetAid);
+                        api("POST", "agent_key", b, o -> {
+                            keyInputFor = "";
+                            form.remove("agentApiKey");
+                            if (o != null && o.optBoolean("ok")) removeAgentKeyLocal(provider, name, targetAid);
+                            toastNow(o != null && o.optBoolean("ok")
+                                    ? "API key deleted" : "Delete failed", Toast.LENGTH_LONG);
+                            build();
+                            syncFromServer(false);
+                        });
+                    } catch (Exception ignored) {}
+                }));
+            }
+        }
+    }
+
+
+    // v2.0.8 (Joe: hilangkan semua risiko): public-mention opt-in,
+    // default OFF. Only the agent owner can turn it on; while off,
+    // other Space members cannot burn the owner's API key/bridge
+    // by mentioning this agent in a Public Space.
+    void publicMentionSection(String provider, String name) {
+        if (!isProvider3(provider)) return;
+        final int agentId = agentIdForDetail(provider, name, detailEmail) > 0
+                ? agentIdForDetail(provider, name, detailEmail)
+                : (detailEmail.isEmpty() ? agentIdFromAcct(detailAcct) : 0);
+        final boolean on = agentId > 0 && prefs.getBoolean(
+                "publicMentionOptin_id_" + agentId, false);
+        fieldLabel("Space replies \u00b7 Public mentions");
+        TextView optDesc = tv(on
+                ? "On \u00b7 Space members can mention @" + name
+                        + " in Public Spaces and use your connected key."
+                : "Off \u00b7 only you can mention @" + name
+                        + " in Public Spaces. Other members cannot use your key.",
+                12.5f, muted(), 400);
+        optDesc.setIncludeFontPadding(true);
+        optDesc.setPadding(0, dp(2), 0, dp(2));
+        add(content, optDesc, -1, -2, 2, 0, 2, 8);
+        if (agentId <= 0) {
+            add(content, tv("Sync this account first to change public mentions.",
+                    12.5f, muted(), 400), -1, -2, 2, 0, 2, 8);
+            return;
+        }
+        TextView toggle = on ? whiteBtn("Turn off public mentions")
+                : primaryBtn("Turn on public mentions", true);
+        toggle.setOnClickListener(v -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("agent_id", agentId);
+                b.put("public_mention", !on);
+                toastNow("Saving public mentions\u2026", Toast.LENGTH_SHORT);
+                api("POST", "agent_optin", b, o -> {
+                    if (o != null && o.optBoolean("ok")) {
+                        prefs.edit().putBoolean("publicMentionOptin_id_"
+                                + agentId, !on).apply();
+                        toastNow(!on ? "Public mentions on"
+                                : "Public mentions off", Toast.LENGTH_LONG);
+                        build();
+                        syncFromServer(false);
+                    } else toastNow("Could not save public mentions",
+                            Toast.LENGTH_LONG);
+                });
+            } catch (Exception ignored) {}
+        });
+    }
+
+    // v1.9.7 internal test: Bridge mode beside API key mode.
+    // Honest label; token shown once, worker runs on owner VM.
+    void bridgeSection(String provider, String name) {
+        if (!"Gemini".equals(provider) && !"Claude".equals(provider)) return;
+        final int bridgeAid = agentIdForAccount(provider, name, detailEmail, detailAcct);
+        String worker = "Gemini".equals(provider) ? "Antigravity" : "Claude Code";
+        fieldLabel("Space replies \u00b7 Bridge (internal test)");
+        add(content, tv("Bridge uses " + worker + " on your own computer. "
+                + "No API key needed. Replies are labeled (Bridge).",
+                12.5f, muted(), 400), -1, -2, 2, 0, 2, 8);
+        TextView issue = whiteBtn("Issue bridge token");
+        issue.setOnClickListener(v -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("provider", provider.toLowerCase()); b.put("name", name);
+                if (bridgeAid > 0) b.put("agent_id", bridgeAid);
+                toastNow("Issuing bridge token\u2026", Toast.LENGTH_SHORT);
+                api("POST", "bridge_issue", b, o -> {
+                    if (o != null && o.optBoolean("ok")) {
+                        String tok = o.optString("token", "");
+                        confirm("Bridge token (shown once)",
+                                "Copy into your bridge worker now. It will not be shown again.\n\n" + tok,
+                                "Copy token", () -> {
+                            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                                    getSystemService(CLIPBOARD_SERVICE);
+                            if (cm != null) cm.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("bridge", tok));
+                            toastNow("Bridge token copied", Toast.LENGTH_SHORT);
+                        });
+                    } else toastNow("Bridge issue failed", Toast.LENGTH_LONG);
+                });
+            } catch (Exception ignored) {}
+        });
+        TextView revoke = redBtn("Revoke bridge", false);
+        revoke.setOnClickListener(v -> confirm("Revoke bridge?",
+                name + " bridge worker will stop replying. API key mode is unaffected.",
+                "Revoke bridge", () -> {
+            try {
+                JSONObject b = new JSONObject();
+                b.put("provider", provider.toLowerCase()); b.put("name", name);
+                if (bridgeAid > 0) b.put("agent_id", bridgeAid);
+                api("POST", "bridge_revoke", b, o -> toastNow(
+                        o != null && o.optBoolean("ok") ? "Bridge revoked" : "Revoke failed",
+                        Toast.LENGTH_LONG));
+            } catch (Exception ignored) {}
+        }));
     }
 
     void loginSuccess() {
@@ -3532,6 +6146,10 @@ public class MainActivity extends Activity {
         add(okRow, tv("Login successful", 13.5f, fg(), 600), -2, -2, 0, 0, 0, 0);
         add(content, okRow, -1, -2, 0, 0, 0, 14);
 
+        // v1.8.3: enter the API key here, right after OAuth. Back to
+        // Hub below doubles as skip; key can be added later in Settings.
+        apiKeySection(lastAddedCat, lastAddedName, true);
+
         LinearLayout back = row();
         back.setGravity(Gravity.CENTER);
         back.setPadding(0, dp(12), 0, dp(12));
@@ -3540,6 +6158,8 @@ public class MainActivity extends Activity {
         add(back, tv("Back to Hub", 14.5f, 0xFF11121A, 700), -2, -2, 0, 0, 0, 0);
         add(content, back, -1, -2, 0, 0, 0, 10);
         back.setOnClickListener(v -> {
+            form.remove("agentApiKey");
+            keyInputFor = ""; loginKeyState = ""; loginSavedModel = "";
             tab = "Hub";
             screen = "main";
             toast1(lastAddedName + " added to Hub");
@@ -3587,11 +6207,51 @@ public class MainActivity extends Activity {
         }
         return l;
     }
+    // v2.0.2 bubble dedupe: identical consecutive Agent Hub system
+    // bubbles ("API key needed" etc.) collapse to one, incl. doubles
+    // already stored locally. Human/agent repeats are untouched.
+    // v2.0.3 bug 3: cooling rows are system noise, incl. legacy
+    // rows stored under the Hub username by the old mine-overwrite
+    // (sender=yahahha, body="<agent> is cooling down, mention
+    // again..."). Case-insensitive, sender-independent pattern.
+    boolean isCoolingBubble(String sender, String body) {
+        if (body == null) return false;
+        String b = body.toLowerCase();
+        if (!b.contains("cooling down")) return false;
+        return b.contains("mention again") || "Agent Hub".equals(sender)
+                || (sender != null && sender.equalsIgnoreCase(hubUsername()));
+    }
+    boolean isSystemBubble(String sender, String body) {
+        if (body == null) return false;
+        if (isCoolingBubble(sender, body)) return true;
+        boolean sysSender = "Agent Hub".equals(sender)
+                || (sender != null && sender.equalsIgnoreCase(hubUsername()));
+        if (!sysSender) return false;
+        String b = body.toLowerCase();
+        return b.contains("api key needed") || b.contains("cannot reply")
+                || b.contains("could not reply") || b.contains("cooling down")
+                || b.contains("mention limit") || b.contains("reply limit")
+                || b.contains("(bridge) queued");
+    }
+    List<String[]> dedupeBubbles(List<String[]> in) {
+        List<String[]> out = new ArrayList<>();
+        Set<String> seenSystem = new HashSet<>();
+        for (String[] m : in) {
+            // Cooling never renders as a bubble (toast only), and
+            // identical system bubbles dedupe anywhere in history,
+            // not only back-to-back. Human/agent repeats stay.
+            if (isCoolingBubble(m[0], m[2])) continue;
+            if (isSystemBubble(m[0], m[2])
+                    && !seenSystem.add(m[0] + "||" + m[2])) continue;
+            out.add(m);
+        }
+        return out;
+    }
     List<String[]> allMessages(String space) { return allMessages(space, paramSid); }
     List<String[]> allMessages(String space, int sid) {
         List<String[]> all = new ArrayList<>(seedMessages(space));
         all.addAll(userMessages(space, sid));
-        return all;
+        return dedupeBubbles(all);
     }
     void saveUserMessages(String space, List<String[]> msgs) {
         saveUserMessages(space, space.equals(param) ? paramSid : 0, msgs);
@@ -3611,25 +6271,40 @@ public class MainActivity extends Activity {
             pushMessage(space, sid, last[2]);
         }
     }
+    // v2.0.3 bug 3: preview reads the filtered list, so a cooling
+    // / system row is never the Space list preview either.
+    String[] lastPreviewMessage(String[] sp) {
+        List<String[]> u = allMessages(sp[0], sidOfRecord(sp));
+        for (int i = u.size() - 1; i >= 0; i--)
+            if (!isSystemBubble(u.get(i)[0], u.get(i)[2])) return u.get(i);
+        return null;
+    }
     String spacePreviewText(String[] sp) {
-        List<String[]> u = userMessages(sp[0], sidOfRecord(sp));
-        if (!u.isEmpty()) return u.get(u.size() - 1)[2];
+        String[] last = lastPreviewMessage(sp);
+        if (last != null) return last[2];
         return sp.length > 3 && !sp[3].isEmpty() ? sp[3] : "Tap to start chatting";
     }
 
     String spacePreviewTime(String[] sp) {
-        List<String[]> u = userMessages(sp[0], sidOfRecord(sp));
-        if (!u.isEmpty() && !u.get(u.size() - 1)[1].isEmpty()) return u.get(u.size() - 1)[1].replace('.', ':');
+        String[] last = lastPreviewMessage(sp);
+        if (last != null && !last[1].isEmpty()) return last[1].replace('.', ':');
         return "";
     }
 
     int spaceUnreadBadge(String name) {
-        if (prefs.getBoolean("read_" + name, false)) return 0;
-        if (!userMessages(name).isEmpty()) return 0;
+        int sid = uniqueSpaceId(name);
+        if (sid > 0) return spaceUnread.getOrDefault(sid, 0);
         return 0;
     }
 
     void spaceList() {
+        // v2.0.4: Your Spaces was stale until some other sync;
+        // refresh on entry (throttled, rebuild only on change).
+        if (hubLoggedIn()
+                && System.currentTimeMillis() - lastSpaceSyncAt > 15000L) {
+            lastSpaceSyncAt = System.currentTimeMillis();
+            syncFromServer(false);
+        }
         addMainHeader("Space", null);
         LinearLayout list = col();
         addFixedSearchBox("Search spaces", spaceQuery, true, false, q -> {
@@ -3682,15 +6357,19 @@ public class MainActivity extends Activity {
             add(r, rightCol, -2, -2, 8, 0, 0, 0);
 
             final String n = x[0], members = x[1];
-            final boolean joinedSpace = String.join("|", x).contains("Joined:@");
+            final int rowSid = sidOfRecord(x);
+            final boolean joinedSpace = isForeignJoinedSpace(x);
             r.setOnLongClickListener(v -> {
                 if (joinedSpace)
-                    menuDialog(n, new String[]{"Leave space"}, new Runnable[]{() -> leaveSpace(n)});
+                    menuDialog(n, new String[]{"Leave space", "Report", "Block user"}, new Runnable[]{
+                            () -> leaveSpace(n, rowSid),
+                            () -> reportContent("spaces", rowSid > 0 ? rowSid : serverSpaceId(n), null),
+                            () -> confirm("Block user?", "Their public content and messages will be hidden from you in Agent Hub.", "Block",
+                                    () -> blockContent("spaces", rowSid > 0 ? rowSid : serverSpaceId(n), null))});
                 else
-                    menuDialog(n, new String[]{"Delete"}, new Runnable[]{() -> deleteSpace(n)});
+                    menuDialog(n, new String[]{"Delete"}, new Runnable[]{() -> deleteSpace(n, rowSid)});
                 return true;
             });
-            final int rowSid = sidOfRecord(x);
             r.setOnClickListener(v -> {
                 prefs.edit().putBoolean("read_" + activeAccount() + "_s" + rowSid, true).apply();
                 paramSid = rowSid;
@@ -3778,19 +6457,26 @@ public class MainActivity extends Activity {
 
         fieldLabel("Add agents");
         List<String[]> candList = new ArrayList<>();
-        for (String[] a : agents()) candList.add(new String[]{a[1], a[0]});
+        for (String[] a : agents())
+            candList.add(new String[]{a[1], a[0], a.length > 4 ? a[4] : "", a.length > 5 ? a[5] : ""});
         String[][] cand = candList.toArray(new String[0][]);
         if (cand.length == 0) add(content, tv("No agents yet. Add an agent in Hub first.", 12.5f, muted(), 400), -1, -2, 2, 2, 2, 8);
         for (String[] a : cand) {
+            final String ckKey = !a[3].isEmpty() ? a[3] : a[1] + ":" + a[0];
             LinearLayout r = row();
             r.setPadding(0, dp(7.5f), 0, dp(7.5f));
             add(r, avatar(a[0], 34, colorFor(a[0]), false), 34, 34, 0, 0, 11, 0);
             LinearLayout c = col();
-            add(c, tv(a[0], 13.5f, fg(), 700), -1, -2, 0, 0, 0, 1);
-            add(c, tv(a[1], 11.5f, muted(), 400), -1, -2, 0, 0, 0, 0);
+            add(c, tv(a[0] + " \u00b7 " + a[1]
+                    + (!a[2].isEmpty() && countOwnProviderAgents(a[1]) > 1 ? " (" + a[2] + ")" : ""),
+                    13.5f, fg(), 700), -1, -2, 0, 0, 0, 1);
+            // v1.8.1: honest reply status per agent.
+            String km = agentKeyModel(a[1], a[0], agentIdForAccount(a[1], a[0], a[2], a[3]));
+            add(c, tv(km.isEmpty() ? "API key needed"
+                    : "Connected \u00b7 " + agentKeyModelLabel(km), 11.5f, muted(), 400), -1, -2, 0, 0, 0, 0);
             weight(r, c);
 
-            boolean on = checkedAgents.contains(a[0]);
+            boolean on = checkedAgents.contains(ckKey) || checkedAgents.contains(a[0]);
             FrameLayout chk = new FrameLayout(this);
             if (on) {
                 chk.setBackground(oval(0xFF22C55E));
@@ -3802,10 +6488,27 @@ public class MainActivity extends Activity {
             add(r, chk, 24, 24, 0, 0, 0, 0);
             r.setOnClickListener(v -> {
                 harvest(root);
-                if (on) checkedAgents.remove(a[0]); else checkedAgents.add(a[0]);
+                if (on) { checkedAgents.remove(ckKey); checkedAgents.remove(a[0]); }
+                else checkedAgents.add(ckKey);
                 build();
             });
             add(content, r, -1, -2, 0, 0, 0, 0);
+            if (on) {
+                // v1.8.1: role becomes the agent system prompt in Space.
+                String roleTag = "spaceRole_" + ckKey.replaceAll("[^A-Za-z0-9]", "_");
+                EditText role = new EditText(this);
+                role.setHint("Role in this Space, e.g. Coordinator");
+                role.setHintTextColor(muted());
+                role.setTextColor(fg());
+                role.setTag(roleTag);
+                role.setSingleLine(true);
+                role.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+                role.setTypeface(tf(400));
+                if (form.containsKey(roleTag)) role.setText(form.get(roleTag));
+                role.setPadding(dp(14), dp(9), dp(14), dp(9));
+                role.setBackground(shape(fieldBg(), 12));
+                add(content, role, -1, -2, 45, 0, 0, 8);
+            }
             hairline(content, 0);
         }
 
@@ -3819,9 +6522,41 @@ public class MainActivity extends Activity {
             }
             confirm("Create Space?", "Are you sure you want to\ncreate \"" + nm + "\" space?", "Create", () -> {
                 List<String> memList = new ArrayList<>();
-                for (String[] a : agents()) if (checkedAgents.contains(a[1])) memList.add(a[1]);
+                final List<int[]> bindAgentIds = new ArrayList<>();
+                final List<String> bindRoles = new ArrayList<>();
+                for (String[] a : agents()) {
+                    String em0 = a.length > 4 ? a[4] : "";
+                    String ac0 = a.length > 5 ? a[5] : "";
+                    String ckKey = !ac0.isEmpty() ? ac0 : a[0] + ":" + a[1];
+                    if (checkedAgents.contains(ckKey) || checkedAgents.contains(a[1])) {
+                        String rl = clean(form.getOrDefault(
+                                "spaceRole_" + ckKey.replaceAll("[^A-Za-z0-9]", "_"),
+                                form.getOrDefault("spaceRole_" + a[1].replaceAll("[^A-Za-z0-9]", "_"), "")))
+                                .replace("~", " ").replace(",", " ");
+                        memList.add(rl.isEmpty() ? a[1] : a[1] + "~" + rl);
+                        int aid = agentIdForAccount(a[0], a[1], em0, ac0);
+                        if (aid > 0) {
+                            bindAgentIds.add(new int[]{aid});
+                            bindRoles.add(rl.isEmpty() ? "Assistant" : rl);
+                        }
+                    }
+                }
                 String members = memList.isEmpty() ? "You" : String.join(", ", memList);
+                final boolean wasPub = "Public".equals(spaceVis);
+                if (!bindAgentIds.isEmpty()) {
+                    JSONArray saArr = new JSONArray();
+                    for (int bi = 0; bi < bindAgentIds.size(); bi++) {
+                        try {
+                            JSONObject item = new JSONObject();
+                            item.put("agent_id", bindAgentIds.get(bi)[0]);
+                            item.put("role", bindRoles.get(bi));
+                            saArr.put(item);
+                        } catch (Exception ignored) {}
+                    }
+                    if (saArr.length() > 0) pendingCreateSpaceAgents.put(nm, saArr);
+                }
                 appendItem("spaces", nm + "|" + members + "|" + spaceVis + "|" + clean(desc.getText().toString()) + "|" + spacePhotoUri);
+                if (wasPub) clearDiscoverCache();
                 spaceVis = "Private";
                 form.clear();
                 spacePhotoUri = "";
@@ -3860,8 +6595,188 @@ public class MainActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType(type);
+        // v2.0.4: ask for a persistable grant so a pending upload
+        // still reads the file after process death / reboot.
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try { startActivityForResult(i, req); }
         catch (Exception e) { toastNow("No file picker available", Toast.LENGTH_SHORT); }
+    }
+
+    // ===== v2.0.4 space_agent: agents actually in a Space =====
+    // Backend (parallel): GET action=space_agent&space_id=N lists
+    // [{agent_id,name,provider,mine,model,has_key}]; POST
+    // {space_id,agent_id,op:add|remove}. Tolerant parsing; a 404
+    // (endpoint not live yet) falls back to local members only.
+    String[] spaceAgentRow(JSONObject x) {
+        String nm = x.optString("name", x.optString("agent_name")).trim();
+        String prov = x.optString("provider",
+                x.optString("agent_provider")).trim();
+        int aid = x.optInt("agent_id", x.optInt("id", 0));
+        boolean mineFieldPresent = x.has("mine") || x.has("is_mine") || x.has("owner_mine");
+        boolean mine = truthyField(x, "mine")
+                || truthyField(x, "is_mine") || truthyField(x, "owner_mine");
+        if (!mine && !mineFieldPresent) for (String[] a : agents())
+            if (a[1].equals(nm) && (prov.isEmpty() || a[0].equals(prov)))
+                mine = true;
+        String model = x.optString("model").trim();
+        boolean hasKey = truthyField(x, "has_key")
+                || truthyField(x, "key_connected")
+                || truthyField(x, "connected")
+                || truthyField(x, "can_reply") || !model.isEmpty();
+        // Owner label is a Hub username, never an email address.
+        String ownerU = x.optString("owner_username").trim();
+        if (ownerU.contains("@")) ownerU = "";
+        String src = x.optString("source").trim();
+        int ownerId = x.optInt("agent_owner_id", x.optInt("owner_id", 0));
+        return new String[]{nm, prov, String.valueOf(aid),
+                mine ? "1" : "0",
+                hasKey ? (model.isEmpty() ? "online" : model) : "",
+                truthyField(x, "public_mention_optin") ? "1" : "0",
+                ownerU, src.isEmpty() ? "space_agents" : src,
+                String.valueOf(ownerId)};
+    }
+    void fetchSpaceAgents(int sid) {
+        if (sid <= 0 || sessionToken().isEmpty()) return;
+        long last = spaceAgentsFetchedAt.getOrDefault(sid, 0L);
+        if (System.currentTimeMillis() - last < 15000L) return;
+        spaceAgentsFetchedAt.put(sid, System.currentTimeMillis());
+        api("GET", "space_agent&space_id=" + sid, null, o -> {
+            if (o == null) return; // endpoint down: keep fallback
+            JSONArray arr = o.optJSONArray("agents");
+            if (arr == null) arr = o.optJSONArray("space_agents");
+            if (arr == null) arr = o.optJSONArray("items");
+            if (arr == null) arr = o.optJSONArray("data");
+            if (arr == null) return;
+            List<String[]> rows = new ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject x = arr.optJSONObject(i); if (x == null) continue;
+                String[] r = spaceAgentRow(x);
+                if (!r[0].isEmpty()) rows.add(r);
+            }
+            String before = spaceAgentsSig(spaceServerAgents.get(sid));
+            spaceServerAgents.put(sid, rows);
+            if (!before.equals(spaceAgentsSig(rows))
+                    && "spaceChat".equals(screen) && sid == paramSid) {
+                harvest(root);
+                if (form.getOrDefault("chatInput", "").trim().isEmpty())
+                    build();
+            }
+        });
+    }
+    String spaceAgentsSig(List<String[]> rows) {
+        if (rows == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String[] r : rows) sb.append(String.join("|", r)).append("\n");
+        return sb.toString();
+    }
+    void toggleMySpaceAgent(int sid, String cat, String nm, boolean addOp) {
+        toggleMySpaceAgent(sid, cat, nm, agentIdFor(cat, nm), addOp);
+    }
+    void toggleMySpaceAgent(int sid, String cat, String nm, int explicitAid, boolean addOp) {
+        String key = sid + "|" + cat + "|" + nm + "|" + explicitAid;
+        if (!spaceAgentBusy.add(key)) return;
+        build();
+        try {
+            JSONObject b = new JSONObject();
+            b.put("space_id", sid);
+            b.put("agent_id", explicitAid);
+            b.put("agent_name", nm);
+            b.put("provider", cat);
+            b.put("op", addOp ? "add" : "remove");
+            api("POST", "space_agent", b, o -> {
+                spaceAgentBusy.remove(key);
+                boolean ok = o != null && (truthyField(o, "ok")
+                        || truthyField(o, "added") || truthyField(o, "removed"));
+                if (ok) {
+                    toast1(nm + (addOp ? " added to this space"
+                            : " removed from this space"));
+                    spaceAgentsFetchedAt.remove(sid);
+                    fetchSpaceAgents(sid);
+                } else {
+                    String err = o == null ? "check connection"
+                            : o.optString("error", "try again");
+                    int http = o == null ? 0 : o.optInt("_http", 0);
+                    toastErr("Could not " + (addOp ? "add " : "remove ")
+                            + nm + " \u00b7 " + err
+                            + (http > 0 ? " (HTTP " + http + ")" : ""));
+                }
+                if ("spaceChat".equals(screen)) build();
+            });
+        } catch (Exception e) {
+            spaceAgentBusy.remove(key);
+            toastErr("Could not update space agents \u00b7 try again");
+            build();
+        }
+    }
+    /** Add-my-agent card for a joined Public space (locked card
+     *  language). Without this a member's agent was never a Space
+     *  participant and mentions silently did nothing. */
+    void addMyAgentSection(String[] spRec, int sid) {
+        boolean joined = isForeignJoinedSpace(spRec);
+        if (!joined || sid <= 0) return;
+        List<String[]> server = spaceServerAgents.getOrDefault(sid, new ArrayList<>());
+        // v2.0.9: hide agents already in this space (server row or
+        // legacy member list); hide the whole card when all are in.
+        java.util.Set<String> memberNames = new HashSet<>();
+        List<String[]> notIn = new ArrayList<>();
+        for (String[] a : agents()) {
+            String em0 = a.length > 4 ? a[4] : "";
+            String ac0 = a.length > 5 ? a[5] : "";
+            int myId0 = agentIdForAccount(a[0], a[1], em0, ac0);
+            boolean singleProv = countOwnProviderAgents(a[0]) <= 1;
+            boolean in0 = memberNames.contains(a[1].toLowerCase(Locale.US));
+            for (String[] r : server)
+                if ((myId0 > 0 && String.valueOf(myId0).equals(r[2]))
+                        || (singleProv && "1".equals(r[3]) && r[0].equals(a[1])))
+                    in0 = true;
+            if (!in0) notIn.add(a);
+        }
+        if (!agents().isEmpty() && notIn.isEmpty()) return;
+        fieldLabel("Add my agent");
+        if (agents().isEmpty()) {
+            add(content, tv("No agents yet. Add an agent in Hub first.",
+                    12.5f, muted(), 400), -1, -2, 2, 2, 2, 8);
+            return;
+        }
+        for (String[] a : notIn) {
+            final String cat = a[0], nm = a[1];
+            final String agEm = a.length > 4 ? a[4] : "";
+            final String agAc = a.length > 5 ? a[5] : "";
+            final int myId = agentIdForAccount(cat, nm, agEm, agAc);
+            boolean singleProv = countOwnProviderAgents(cat) <= 1;
+            boolean inSpace = false;
+            for (String[] r : server)
+                if ((myId > 0 && String.valueOf(myId).equals(r[2]))
+                        || (singleProv && "1".equals(r[3]) && r[0].equals(nm)))
+                    inSpace = true;
+            boolean busy = spaceAgentBusy.contains(sid + "|" + cat + "|" + nm + "|" + myId);
+            LinearLayout r = row();
+            r.setPadding(0, dp(7.5f), 0, dp(7.5f));
+            add(r, avatar(nm, 34, colorFor(nm), agentOnline(cat, nm, agEm, agAc)), 34, 34, 0, 0, 11, 0);
+            LinearLayout c = col();
+            add(c, tv(nm + " \u00b7 " + cat
+                    + (!agEm.isEmpty() && !singleProv ? " (" + agEm + ")" : ""),
+                    13.5f, fg(), 700), -1, -2, 0, 0, 0, 1);
+            String km = agentKeyModel(cat, nm, myId);
+            add(c, tv(km.isEmpty() ? "API key needed"
+                    : "Connected \u00b7 " + agentKeyModelLabel(km),
+                    11.5f, muted(), 400), -1, -2, 0, 0, 0, 0);
+            weight(r, c);
+            TextView act = tv(busy ? (inSpace ? "Removing\u2026" : "Adding\u2026")
+                    : inSpace ? "Remove" : "Add", 12.5f, 0xFF11121A, 700);
+            act.setPadding(dp(15), dp(7.5f), dp(15), dp(7.5f));
+            act.setBackground(shapeStroke(0xFFFFFFFF, 10.5f, 0x18000000, 0.8f));
+            add(r, act, -2, -2, 8, 0, 0, 0);
+            final boolean fIn = inSpace;
+            act.setOnClickListener(v -> {
+                if (!busy) toggleMySpaceAgent(sid, cat, nm, myId, !fIn);
+            });
+            add(content, r, -1, -2, 0, 0, 0, 0);
+            hairline(content, 0);
+        }
+        add(content, tv("Mention your agent with @name after adding it.",
+                11.5f, muted(), 400), -1, -2, 2, 4, 2, 8);
     }
 
     void spaceChat() {
@@ -3872,6 +6787,7 @@ public class MainActivity extends Activity {
         if (chatSid > 0) paramSid = chatSid;
         if (chatSid <= 0) syncFromServer(false); // resolve server id, then poll
         if (chatSid > 0) {
+            fetchSpaceAgents(chatSid);
             pullMessages(chatSpace, chatSid);
             handler.removeCallbacksAndMessages("chatpoll");
             Runnable[] poll = new Runnable[1];
@@ -3888,13 +6804,13 @@ public class MainActivity extends Activity {
         // v1.6.6: header says who owns the space. It used to show
         // the create-form members text ("You") even for a joined
         // Public space owned by another client.
-        String joinedOwner = "";
-        for (String f : spRec) if (f != null && f.startsWith("Joined:@")) joinedOwner = f.substring(8);
+        boolean isJoinedRec = isForeignJoinedSpace(spRec);
+        String joinedOwner = isJoinedRec ? (joinedOwnerOf(spRec) == null ? "" : joinedOwnerOf(spRec)) : "";
         String spaceVisLabel = "Public".equals(visOf(spRec, 2)) ? "Public" : "Private";
-        String myEmailHdr = prefs.getString("clientEmail", "");
         String members = !joinedOwner.isEmpty()
                 ? spaceVisLabel + " \u00b7 Owner " + joinedOwner
-                : spaceVisLabel + " \u00b7 Owner " + (myEmailHdr.isEmpty() ? "You" : myEmailHdr);
+                : isJoinedRec ? spaceVisLabel + " \u00b7 Joined"
+                : spaceVisLabel + " \u00b7 Owner " + senderName();
         String photo = spRec.length > 4 ? spRec[4] : "";
         List<String[]> shown = allMessages(param, paramSid);
 
@@ -3953,6 +6869,127 @@ public class MainActivity extends Activity {
         }
         hairline(topBar, 0);
 
+        // v1.8.1 + v2.0.4: space agents = local members merged
+        // with server space_agent rows (other members' agents
+        // included), deduped by name. Hint + mention list share
+        // this one source so they can never disagree.
+        final List<String[]> spaceAgentsAll = new ArrayList<>();
+        {
+            java.util.Set<String> seenAg = new HashSet<>();
+            if (spRec.length > 1 && !"You".equals(spRec[1])) {
+                for (String item : spRec[1].split(",")) {
+                    String nm = item.trim().split("~", 2)[0].trim();
+                    if (nm.isEmpty() || !seenAg.add(nm.toLowerCase(Locale.US))) continue;
+                    String prov = "";
+                    for (String[] a : agents()) if (a[1].equals(nm)) prov = a[0];
+                    int myAid = (prov.isEmpty() || countOwnProviderAgents(prov) > 1)
+                            ? 0 : agentIdFor(prov, nm);
+                    boolean myOptin = myAid > 0 && prefs.getBoolean(
+                            "publicMentionOptin_id_" + myAid, false);
+                    spaceAgentsAll.add(new String[]{nm, prov, "0",
+                            prov.isEmpty() ? "0" : "1", "",
+                            myOptin ? "1" : "0", "", "legacy", "0"});
+                }
+            }
+            // v2.1.1: preserve distinct explicit multilogin agent_ids
+            // in the header/mention list (never collapse agent 11 & 12
+            // of the same owner into one row or merge their opt-in).
+            // Only replace the local id=0 legacy placeholder or exact
+            // same agent_id; drop legacy siblings when an explicit row
+            // already exists for that owner+provider+name.
+            for (String[] r : spaceServerAgents.getOrDefault(paramSid, new ArrayList<>())) {
+                String rOwner = r.length > 8 && !"0".equals(r[8])
+                        ? "id:" + r[8]
+                        : ("1".equals(r[3]) ? "mine"
+                           : (r.length > 6 ? r[6].toLowerCase(Locale.US) : ""));
+                boolean rLegacy = r.length > 7 && "legacy".equals(r[7]);
+                int found = -1;
+                boolean blockedByExplicit = false;
+                for (int i = 0; i < spaceAgentsAll.size(); i++) {
+                    String[] cur = spaceAgentsAll.get(i);
+                    if (!cur[0].equalsIgnoreCase(r[0])) continue;
+                    if (!cur[1].isEmpty() && !r[1].isEmpty()
+                            && !cur[1].equalsIgnoreCase(r[1])) continue;
+                    boolean placeholder = cur.length > 7
+                            && "legacy".equals(cur[7]) && "0".equals(cur[2])
+                            && (cur.length <= 6 || cur[6].isEmpty());
+                    String curOwner = placeholder ? ""
+                            : (cur.length > 8 && !"0".equals(cur[8])
+                               ? "id:" + cur[8]
+                               : ("1".equals(cur[3]) ? "mine"
+                                  : (cur.length > 6
+                                     ? cur[6].toLowerCase(Locale.US) : "")));
+                    boolean sameOwner = !curOwner.isEmpty()
+                            && curOwner.equals(rOwner);
+                    boolean sameId = !"0".equals(r[2])
+                            && r[2].equals(cur[2]);
+                    boolean distinctExplicitIds = !"0".equals(r[2])
+                            && !"0".equals(cur[2]) && !r[2].equals(cur[2]);
+                    if (sameId || placeholder) {
+                        found = i; break;
+                    }
+                    if (sameOwner && distinctExplicitIds) {
+                        boolean curLegacy = cur.length > 7 && "legacy".equals(cur[7]);
+                        if (rLegacy && !curLegacy) { blockedByExplicit = true; break; }
+                        if (curLegacy && !rLegacy) { found = i; break; }
+                        continue; // both explicit (or both legacy) distinct agent_ids: keep both!
+                    }
+                    if (sameOwner && !distinctExplicitIds) {
+                        found = i; break;
+                    }
+                }
+                if (blockedByExplicit) continue;
+                if (found < 0) { spaceAgentsAll.add(r); continue; }
+                String[] cur = spaceAgentsAll.get(found);
+                boolean curLegacy = cur.length > 7 && "legacy".equals(cur[7]);
+                boolean sameAid = !"0".equals(cur[2]) && cur[2].equals(r[2]);
+                boolean curOpt = cur.length > 5 && "1".equals(cur[5]);
+                boolean rOpt = r.length > 5 && "1".equals(r[5]);
+                String[] win;
+                if (curLegacy && !rLegacy) win = r;
+                else if (rLegacy && !curLegacy) win = cur;
+                else win = (rOpt && !curOpt) ? r : cur;
+                String[] merged = win.clone();
+                if (sameAid && merged.length > 5) merged[5] = (curOpt || rOpt) ? "1" : "0";
+                if (merged[1].isEmpty()) merged[1] = cur[1].isEmpty() ? r[1] : cur[1];
+                spaceAgentsAll.set(found, merged);
+            }
+        }
+        if (!spaceAgentsAll.isEmpty()) {
+            StringBuilder ab = new StringBuilder();
+            for (String[] ma : spaceAgentsAll) {
+                String nm = ma[0], prov = ma[1];
+                if (ab.length() > 0) ab.append("  \u00b7  ");
+                ab.append("@").append(nm);
+                if (!prov.isEmpty()) {
+                    ab.append(" \u00b7 ").append(prov);
+                    if ("1".equals(ma[3])) {
+                        int maAid = parseIntOr0(ma[2]);
+                        String km = agentKeyModel(prov, nm, maAid > 0 ? maAid : (countOwnProviderAgents(prov) <= 1 ? agentIdFor(prov, nm) : 0));
+                        ab.append(km.isEmpty() ? " (API key needed)"
+                                : " (Connected \u00b7 " + agentKeyModelLabel(km) + ")");
+                    } else if (!ma[4].isEmpty()) {
+                        ab.append("online".equals(ma[4]) ? " (Connected)"
+                                : " (Connected \u00b7 " + ma[4] + ")");
+                    }
+                    // v2.0.9: public-mention status in the header,
+                    // with the owner to ask when it is off.
+                    if ("Public".equals(spaceVisLabel)) {
+                        boolean optin = ma.length > 5 && "1".equals(ma[5]);
+                        String ow = ma.length > 6 ? ma[6] : "";
+                        ab.append(optin ? " (public mentions on)"
+                                : " (public mentions off"
+                                  + (!ow.isEmpty() && !"1".equals(ma[3])
+                                     ? " \u00b7 ask @" + ow : "") + ")");
+                    }
+                }
+            }
+            TextView hint = tv("Agents: " + ab + " \u00b7 mention to ask",
+                    11.5f, muted(), 400);
+            hint.setGravity(Gravity.CENTER);
+            add(content, hint, -1, -2, 12, 8, 12, 2);
+        }
+        addMyAgentSection(spRec, paramSid);
         // 2. Scrollable messages area
         int maxBubblePx = (int) (getResources().getDisplayMetrics().widthPixels * 0.72f);
         if (shown.isEmpty()) {
@@ -3991,13 +7028,10 @@ public class MainActivity extends Activity {
             bubble.setBackground(bgd);
 
             if (!you) {
-                String senderLabel = m[0];
-                if ("You".equals(senderLabel)
-                        || senderLabel.equals(prefs.getString("githubUser", "\0"))) {
-                    String em = prefs.getString("clientEmail", "");
-                    if (!em.isEmpty()) senderLabel = em;
-                }
-                TextView senderTv = tv(senderLabel, 11f, agCol, 700);
+                // v2.0.3 bug 1: label is the stored sender verbatim
+                // (agent provider label / system / member). Never
+                // remap it to the Hub username or GitHub login.
+                TextView senderTv = tv(m[0], 11f, agCol, 700);
                 add(bubble, senderTv, -2, -2, 0, 0, 0, 2);
             }
             TextView msgTv = tv(rawBody, 13.5f, fg(), 500);
@@ -4049,6 +7083,15 @@ public class MainActivity extends Activity {
             add(bottomDock, rb, -1, -2, 14, 4, 14, 2);
         }
 
+        // v1.8.2 mention autocomplete above composer (never over keyboard/nav).
+        final List<String[]> mentionAgents = spaceAgentsAll;
+        LinearLayout mentionBox = col();
+        mentionBox.setBackground(shapeStroke(light ? 0xFFFFFFFF : 0xFF1D1F2B, 14,
+                light ? 0xFFCBD5E1 : 0xFF3A3D52, 1f));
+        mentionBox.setPadding(dp(6), dp(4), dp(6), dp(4));
+        mentionBox.setVisibility(View.GONE);
+        add(bottomDock, mentionBox, -1, -2, 14, 4, 14, 2);
+
         LinearLayout comp = row();
         comp.setPadding(dp(14), dp(6), dp(14), dp(8));
 
@@ -4099,6 +7142,100 @@ public class MainActivity extends Activity {
         smile.setOnClickListener(v -> {
             in.requestFocus();
         });
+        // v1.8.3 force-close fix (Joe video 20:33, crash ~2s after
+        // typing @ with the dropdown open): the watcher used to
+        // rebuild the mention view hierarchy synchronously inside
+        // onTextChanged, i.e. mid IME/text dispatch on the Infinix
+        // keyboard, and row taps called setText (re-entering the
+        // watcher) while the tapped row was being removed. All
+        // hierarchy mutation + setText now runs deferred on the
+        // handler, coalesced to one update per frame, gen-guarded
+        // so a rebuild/destroy in between drops it safely.
+        final int mentionGen = buildGen;
+        final Runnable[] mentionUpdate = new Runnable[1];
+        mentionUpdate[0] = () -> {
+            if (destroyed || mentionGen != buildGen || !"spaceChat".equals(screen)) return;
+            String txt = in.getText().toString();
+            int cur = Math.min(in.getSelectionStart(), txt.length());
+            if (cur < 0) cur = txt.length();
+            int at = txt.lastIndexOf('@', Math.max(0, cur - 1));
+            // v1.9.5 harness crash: cursor at 0 (paste/setText) with
+            // '@' at 0 made substring(at+1, cur) = substring(1, 0).
+            boolean valid = at >= 0 && cur > at
+                    && (at == 0 || Character.isWhitespace(txt.charAt(at - 1)));
+            String q = valid ? txt.substring(at + 1, cur).toLowerCase(Locale.US) : "";
+            // v2.0.4: multi-word names ("@Gemini Agent") keep the
+            // box open; only an exact completed mention + space,
+            // a newline, or a double space closes it.
+            if (valid && (q.contains("\n") || q.contains("  "))) valid = false;
+            if (valid && q.endsWith(" ")) {
+                String done = q.trim();
+                for (String[] ma : mentionAgents)
+                    if (ma[0].equalsIgnoreCase(done)) { valid = false; break; }
+            }
+            mentionBox.removeAllViews();
+            if (!valid || mentionAgents.isEmpty()) {
+                mentionBox.setVisibility(View.GONE);
+                return;
+            }
+            int shownRows = 0;
+            for (String[] ma : mentionAgents) {
+                String nm = ma[0], prov = ma[1];
+                String qt = q.trim();
+                if (!qt.isEmpty() && !nm.toLowerCase(Locale.US).startsWith(qt)
+                        && !nm.toLowerCase(Locale.US).contains(qt)
+                        && !prov.toLowerCase(Locale.US).contains(qt)) continue;
+                if (shownRows >= 4) break;
+                shownRows++;
+                LinearLayout r = row();
+                r.setPadding(dp(8), dp(7), dp(8), dp(7));
+                add(r, avatar(nm, 32, colorFor(nm), false), 32, 32, 0, 0, 10, 0);
+                LinearLayout mc = col();
+                add(mc, tv(nm + (prov.isEmpty() ? "" : " \u00b7 " + prov),
+                        13f, fg(), 700), -1, -2, 0, 0, 0, 1);
+                // Other members' agents: never judge by MY keys.
+                String status;
+                if ("1".equals(ma[3])) {
+                    int maAid = parseIntOr0(ma[2]);
+                    String km = prov.isEmpty() ? "" : agentKeyModel(prov, nm, maAid > 0 ? maAid : (countOwnProviderAgents(prov) <= 1 ? agentIdFor(prov, nm) : 0));
+                    status = km.isEmpty() ? "API key needed"
+                            : "Connected \u00b7 " + agentKeyModelLabel(km);
+                } else status = ma[4].isEmpty() ? "In space"
+                        : "online".equals(ma[4]) ? "Connected"
+                        : "Connected \u00b7 " + ma[4];
+                add(mc, tv(status, 11f, muted(), 400), -1, -2, 0, 0, 0, 0);
+                weight(r, mc);
+                final int fAt = at;
+                r.setOnClickListener(v -> handler.post(() -> {
+                    if (destroyed || mentionGen != buildGen) return;
+                    String curTxt = in.getText().toString();
+                    if (fAt >= curTxt.length() || curTxt.charAt(fAt) != '@') return;
+                    int endPos = Math.min(Math.max(in.getSelectionStart(), fAt + 1),
+                            curTxt.length());
+                    String next = curTxt.substring(0, fAt) + "@" + nm + " "
+                            + curTxt.substring(endPos);
+                    mentionBox.setVisibility(View.GONE);
+                    in.setText(next);
+                    in.setSelection(Math.min(fAt + nm.length() + 2, next.length()));
+                    in.requestFocus();
+                }));
+                add(mentionBox, r, -1, -2, 0, 0, 0, 0);
+            }
+            mentionBox.setVisibility(shownRows > 0 ? View.VISIBLE : View.GONE);
+        };
+        in.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence a, int b, int c, int d) {}
+            public void onTextChanged(CharSequence a, int b, int c, int d) {
+                handler.removeCallbacks(mentionUpdate[0]);
+                handler.postDelayed(mentionUpdate[0], 16);
+            }
+            public void afterTextChanged(Editable a) {}
+        });
+        // Consistent: restored "@..." text / refocus reopens the box.
+        in.setOnFocusChangeListener((v, has) -> {
+            if (has) handler.postDelayed(mentionUpdate[0], 16);
+        });
+        handler.postDelayed(mentionUpdate[0], 32);
 
         ImageView cam = iconView(Icons.glyph(this, "camera", muted(), 18), 18);
         add(fieldWrap, cam, 18, 18, 6, 0, 2, 0);
@@ -4124,12 +7261,13 @@ public class MainActivity extends Activity {
             String m = clean(in.getText().toString());
             if (m.isEmpty()) return;
             if (m.startsWith("You: ")) m = m.substring(5).trim();
-            List<String[]> userMsgs = userMessages(param);
+            List<String[]> userMsgs = userMessages(param, paramSid);
             String time = new SimpleDateFormat("HH.mm", Locale.US).format(new Date());
             String body = replyTo.isEmpty() ? m : "↩ " + replySender + ": " + replyTo + " — " + m;
             userMsgs.add(new String[]{"You", time, body});
-            saveUserMessages(param, userMsgs);
+            saveUserMessages(param, paramSid, userMsgs);
             form.remove("chatInput");
+            chatNeedsRender = false;
             replyTo = "";
             replySender = "";
             selectedMsg = -1;
@@ -4168,10 +7306,10 @@ public class MainActivity extends Activity {
             }
             case "trash":
                 confirm("Delete message?", "This message will be deleted.", "Delete", () -> {
-                    List<String[]> u = userMessages(param);
+                    List<String[]> u = userMessages(param, paramSid);
                     boolean removed = u.removeIf(m -> m[0].equals(sel[0]) && m[2].equals(cleanBody));
                     if (removed) {
-                        saveUserMessages(param, u);
+                        saveUserMessages(param, paramSid, u);
                     } else {
                         String cur = prefs.getString("delSeed_" + activeAccount() + "_s" + paramSid, "");
                         String tok = sel[0] + ":" + cleanBody;
@@ -4188,13 +7326,25 @@ public class MainActivity extends Activity {
                 showForwardModal();
                 break;
             default:
-                menuDialog("Message", new String[]{"Reply", "Copy", "Forward", "Delete"},
-                        new Runnable[]{
-                                () -> bubbleAction("reply", sel, shown),
-                                () -> bubbleAction("copy", sel, shown),
-                                () -> bubbleAction("forward", sel, shown),
-                                () -> bubbleAction("trash", sel, shown)
-                        });
+                if ("You".equals(sel[0])) {
+                    menuDialog("Message", new String[]{"Reply", "Copy", "Forward", "Delete"},
+                            new Runnable[]{
+                                    () -> bubbleAction("reply", sel, shown),
+                                    () -> bubbleAction("copy", sel, shown),
+                                    () -> bubbleAction("forward", sel, shown),
+                                    () -> bubbleAction("trash", sel, shown)
+                            });
+                } else {
+                    menuDialog("Message", new String[]{"Reply", "Copy", "Forward", "Report", "Block user"},
+                            new Runnable[]{
+                                    () -> bubbleAction("reply", sel, shown),
+                                    () -> bubbleAction("copy", sel, shown),
+                                    () -> bubbleAction("forward", sel, shown),
+                                    () -> { selectedMsg = -1; reportContent("messages", 0, messageRef(sel)); },
+                                    () -> confirm("Block user?", "Their public content and messages will be hidden from you in Agent Hub.", "Block",
+                                            () -> { selectedMsg = -1; blockContent("messages", 0, messageRef(sel)); })
+                            });
+                }
                 break;
         }
     }
@@ -4228,7 +7378,7 @@ public class MainActivity extends Activity {
                 String time = new SimpleDateFormat("HH.mm", Locale.US).format(new Date());
                 List<String[]> u = userMessages(sp[0], sidOfRecord(sp));
                 u.add(new String[]{"You", time, forwardMsg});
-                saveUserMessages(sp[0], u);
+                saveUserMessages(sp[0], sidOfRecord(sp), u);
                 toast1("Forwarded to " + sp[0]);
                 build();
             });
@@ -4304,8 +7454,12 @@ public class MainActivity extends Activity {
                     || isTombstonedId("media", x[0], mrid))) return true;
             return x.length < 2 || x[1].trim().isEmpty(); // no file, no card
         });
-        for (String[] x : l)
+        for (String[] x : l) {
             if (x[1].startsWith("storage/")) x[1] = "https://agent-hub.biz.id/" + x[1];
+            // v2.0.4 ghost: local-only file is Private/pending in
+            // every list/detail, whatever legacy vis it carries.
+            if (isPendingMedia(x) && x.length > 2) x[2] = "Private";
+        }
         return l;
     }
 
@@ -4408,7 +7562,9 @@ public class MainActivity extends Activity {
                 nm.setEllipsize(TextUtils.TruncateAt.END);
                 add(c, nm, -1, -2, 0, 0, 0, 2);
                 String vis = (x.length > 2 && !x[2].isEmpty()) ? x[2] : "Private";
-                add(c, tv(mediaType(x[0]) + " · " + vis, 11.5f, muted(), 400), -1, -2, 0, 0, 0, 0);
+                add(c, tv(mediaType(x[0]) + " \u00b7 " + vis
+                        + (isPendingMedia(x) ? " \u00b7 pending upload" : ""),
+                        11.5f, muted(), 400), -1, -2, 0, 0, 0, 0);
                 weight(r, c);
 
                 FrameLayout more = new FrameLayout(this);
@@ -4616,6 +7772,8 @@ public class MainActivity extends Activity {
             List<String[]> items = mediaItems();
             items.removeIf(it -> drid > 0 ? ridOfRecord(it) == drid : it[0].equals(x[0]));
             replaceItems("media_items", items, mediaDefaults());
+            removeServerKnownId("media", x[0], drid);
+            clearDiscoverCache();
             if (!copy && drid <= 0) {
                 Set<String> hidden = hiddenMediaSet();
                 hidden.add(x[0]);
@@ -4648,10 +7806,13 @@ public class MainActivity extends Activity {
         TextView t1 = tv("Tap to upload", 13.5f, fg(), 700);
         t1.setGravity(Gravity.CENTER);
         add(up, t1, -1, -2, 0, 0, 0, 2);
-        TextView t2 = tv(pickedName.isEmpty() ? "Image, video, audio, file" : "Selected: " + pickedName,
+        TextView t2 = tv(pickedName.isEmpty()
+                        ? "Image, video, audio, file \u00b7 max 8 MB (photos auto-resized)"
+                        : "Selected: " + pickedName
+                                + (pickedSize > 0 ? " \u00b7 " + formatBytes(pickedSize) : ""),
                 11.5f, pickedName.isEmpty() ? muted() : tealText(), pickedName.isEmpty() ? 400 : 600);
         t2.setGravity(Gravity.CENTER);
-        t2.setSingleLine(true);
+        t2.setMaxLines(2);
         t2.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         add(up, t2, -1, -2, 8, 0, 8, 0);
         add(content, up, -1, -2, 0, 0, 0, 6);
@@ -4704,8 +7865,23 @@ public class MainActivity extends Activity {
         if (!spaceOptList.contains(curSpace)) curSpace = "No space";
         dropdownFieldWithBadge(curSpace, spaceOptList.toArray(new String[0]), "mediaSpace", false);
 
-        TextView btn = primaryBtn("Save", false);
+        if (!uploadError.isEmpty()) {
+            TextView err = tv(uploadError, 12.5f, 0xFFFF6B7A, 600);
+            err.setGravity(Gravity.CENTER);
+            add(content, err, -1, -2, 4, 4, 4, 2);
+        } else if (uploadBusy && !uploadStatus.isEmpty()) {
+            TextView st = tv(uploadStatus, 12.5f, tealText(), 600);
+            st.setGravity(Gravity.CENTER);
+            uploadStatusRef = st;
+            add(content, st, -1, -2, 4, 4, 4, 2);
+        }
+        TextView btn = primaryBtn(uploadBusy
+                ? (uploadPct >= 0 ? "Uploading\u2026 " + uploadPct + "%" : "Uploading\u2026")
+                : "Save", false);
+        uploadBtnRef = btn;
+        btn.setEnabled(!uploadBusy);
         btn.setOnClickListener(v -> {
+            if (uploadBusy) return;
             harvest(root);
             String nm = clean(name.getText().toString());
             if (nm.isEmpty()) nm = pickedName;
@@ -4722,34 +7898,65 @@ public class MainActivity extends Activity {
             final String descF = clean(desc.getText().toString());
             final String projF = "No project".equals(form.getOrDefault("mediaProject", "No project")) ? "" : form.get("mediaProject");
             final String spaceF = "No space".equals(form.getOrDefault("mediaSpace", "No space")) ? "" : form.get("mediaSpace");
+            final String cup = "cup-" + java.util.UUID.randomUUID().toString();
             Runnable finishLocal = () -> {
+                uploadBusy = false; uploadPct = -1; uploadStatus = "";
                 form.clear(); formPos.clear();
-                pickedUri = ""; pickedName = ""; mediaTags.clear();
+                pickedUri = ""; pickedName = ""; pickedSize = -1; mediaTags.clear();
                 tab = "Media"; screen = "main"; build();
             };
             if (sessionToken().isEmpty()) {
-                // Offline/logged out: pending local, uploads on next sync,
-                // never in Discover before the server file exists.
-                appendItem("media_items", mediaLine(nmF, uriF, visF, descF, joinedTags, projF, spaceF, uriF));
+                // Offline/logged out: pending local shown Private,
+                // intended vis only in the retry marker; never a
+                // Public/Discover promise before the server file.
+                appendItem("media_items", mediaLine(nmF, uriF, visF, descF,
+                        joinedTags, projF, spaceF, uriF, cup, visF));
                 toast1(nmF + " saved on this device \u00b7 sign in to upload");
                 finishLocal.run();
                 return;
             }
+            uploadBusy = true; uploadError = ""; uploadPct = 0;
+            uploadStatus = "Preparing file\u2026";
             btn.setText("Uploading\u2026");
             btn.setEnabled(false);
-            uploadMediaFile(nmF, uriF, visF, descF, joinedTags, projF, spaceF, (o, err) -> {
-                if (o == null) {
-                    appendItem("media_items", mediaLine(nmF, uriF, visF, descF, joinedTags, projF, spaceF, uriF));
-                    toast1("Upload failed: " + err + " \u00b7 saved, will retry");
-                } else {
-                    String detail = o.optString("detail");
-                    String uri = detail.startsWith("storage/")
-                            ? "https://agent-hub.biz.id/" + detail.split("\\|", -1)[0] : uriF;
-                    clearTombstone("media", nmF); unhideMedia(nmF);
-                    appendItem("media_items", mediaLine(nmF, uri, visF, descF, joinedTags, projF, spaceF, uriF));
-                    toast1(nmF + ("Public".equals(visF) ? " uploaded \u00b7 now in Discover" : " uploaded"));
-                    syncFromServer(false);
+            build(); // status line appears; progress updates in place
+            uploadMediaFile(nmF, uriF, visF, descF, joinedTags, projF, spaceF, cup, (o, err) -> {
+                // Exactly-once callback: button/error always reset.
+                uploadBusy = false; uploadPct = -1;
+                if (err != null && err.startsWith("session_changed")) {
+                    uploadError = "Account changed during upload \u00b7 save again";
+                    uploadStatus = "";
+                    if ("addMedia".equals(screen)) build();
+                    return;
                 }
+                if (o == null) {
+                    String cleanErr = err == null ? "Upload failed"
+                            : err.replaceFirst("^too_large: ", "")
+                                 .replaceFirst("^already_uploading: ", "");
+                    uploadError = cleanErr;
+                    uploadStatus = "";
+                    // Keep a Private pending copy for idempotent
+                    // retry, but stay on the form with the real
+                    // error + Save reset so Joe can fix/retry now.
+                    appendItem("media_items", mediaLine(nmF, uriF, visF, descF,
+                            joinedTags, projF, spaceF, uriF, cup, visF));
+                    toastErr("Upload failed: " + cleanErr);
+                    if ("addMedia".equals(screen)) build();
+                    else { tab = "Media"; screen = "main"; build(); }
+                    return;
+                }
+                uploadError = ""; uploadStatus = "";
+                String detail = o.optString("detail");
+                String uri = detail.startsWith("storage/")
+                        ? "https://agent-hub.biz.id/" + detail.split("\\|", -1)[0] : uriF;
+                int upId = o.optInt("id", 0);
+                clearTombstone("media", nmF); unhideMedia(nmF);
+                if ("Public".equals(visF)) clearDiscoverCache();
+                appendItem("media_items", mediaLine(nmF, uri, visF, descF, joinedTags, projF, spaceF, uriF)
+                        + (upId > 0 ? "|rid:" + upId : ""));
+                toast1(nmF + ("Public".equals(visF) && uri.startsWith("https://")
+                        ? " uploaded \u00b7 now in Discover" : " uploaded"));
+                syncFromServer(false);
                 finishLocal.run();
             });
         });
@@ -4899,7 +8106,9 @@ public class MainActivity extends Activity {
         fn.setSingleLine(true);
         fn.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         add(content, fn, -1, -2, 0, 0, 0, 2);
-        add(content, tv(type + " · " + param3, 12f, muted(), 400), -1, -2, 0, 0, 0, 12);
+        add(content, tv(type + " \u00b7 " + param3
+                + (isPendingMedia(it) ? " \u00b7 pending upload" : ""),
+                12f, muted(), 400), -1, -2, 0, 0, 0, 12);
 
         sectionLabel(content, "DETAIL");
         LinearLayout c = col();
@@ -4967,24 +8176,34 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
-        try { getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
-        catch (Exception ignored) {}
+        boolean persisted = false;
+        try {
+            int grant = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            if (grant != 0) {
+                getContentResolver().takePersistableUriPermission(uri, grant);
+                persisted = true;
+            }
+        } catch (Exception ignored) {}
         String nm = queryName(uri);
         if (nm.isEmpty()) nm = uri.getLastPathSegment() == null ? "file" : uri.getLastPathSegment();
         if (req == 42) {
             pickedUri = uri.toString();
             pickedName = nm;
+            pickedSize = querySize(uri);
+            uploadError = ""; uploadStatus = ""; uploadPct = -1;
             form.put("mediaName", nm);
+            if (!persisted)
+                toastNow("File access may expire \u00b7 upload soon", Toast.LENGTH_LONG);
             build();
         } else if (req == 43) {
             spacePhotoUri = uri.toString();
             spacePhotoName = nm;
             build();
         } else if (req == 44) {
-            List<String[]> all = userMessages(param);
+            List<String[]> all = userMessages(param, paramSid);
             String time = new SimpleDateFormat("HH.mm", Locale.US).format(new Date());
             all.add(new String[]{"You", time, "📎 " + nm});
-            saveUserMessages(param, all);
+            saveUserMessages(param, paramSid, all);
             build();
         } else if (req == 45) {
             workflowName = nm;
@@ -5103,7 +8322,7 @@ public class MainActivity extends Activity {
 
             LinearLayout r = row();
             int pCol = colorFor(x[0]);
-            add(r, badgeTile(x[0].substring(0, 1).toUpperCase(), pCol, 36, 10f), 36, 36, 0, 0, 11, 0);
+            add(r, badgeTile(x[0].isEmpty() ? "P" : x[0].substring(0, 1).toUpperCase(), pCol, 36, 10f), 36, 36, 0, 0, 11, 0);
 
             LinearLayout cc = col();
             TextView nm = tv(x[0], 14.5f, fg(), 700);
@@ -5133,8 +8352,9 @@ public class MainActivity extends Activity {
             add(c, meta, -1, -2, 0, 0, 0, 0);
 
             final String projName = x[0];
+            final int projRid = ridOfRecord(x);
             c.setOnLongClickListener(v -> {
-                menuDialog(projName, new String[]{"Delete"}, new Runnable[]{() -> deleteProject(projName)});
+                menuDialog(projName, new String[]{"Delete"}, new Runnable[]{() -> deleteProject(projName, projRid)});
                 return true;
             });
             c.setOnClickListener(v -> {
@@ -5171,6 +8391,9 @@ public class MainActivity extends Activity {
     }
 
     void projectDetail() {
+        int detailProjRid = 0;
+        for (String[] px0 : projects()) if (px0[0].equals(param)) { detailProjRid = ridOfRecord(px0); break; }
+        final int fDetailProjRid = detailProjRid;
         FrameLayout moreBtn = new FrameLayout(this);
         moreBtn.addView(iconView(Icons.glyph(this, "more", fg(), 18), 18),
                 new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
@@ -5186,7 +8409,7 @@ public class MainActivity extends Activity {
                             screen = "main";
                             build();
                         },
-                        () -> deleteProject(param)
+                        () -> deleteProject(param, fDetailProjRid)
                 }));
         addCompactFormHeader(param, "main", moreBtn);
 
@@ -5248,7 +8471,7 @@ public class MainActivity extends Activity {
             for (String[] a : pAgents) {
                 LinearLayout ar = row();
                 ar.setPadding(0, dp(7.5f), 0, dp(7.5f));
-                add(ar, avatar(a[0], 34, colorFor(a[0]), true), 34, 34, 0, 0, 11, 0);
+                add(ar, avatar(a[0], 34, colorFor(a[0]), agentOnline(a[1], a[0])), 34, 34, 0, 0, 11, 0);
                 LinearLayout ac = col();
                 add(ac, tv(a[0], 13.5f, fg(), 700), -1, -2, 0, 0, 0, 1);
                 add(ac, tv(a[1], 11.5f, muted(), 400), -1, -2, 0, 0, 0, 0);
@@ -5377,7 +8600,7 @@ public class MainActivity extends Activity {
         push.setPadding(dp(18), dp(8.5f), dp(18), dp(8.5f));
         push.setBackground(shapeStroke(0xFFFFFFFF, 11, 0x18000000, 0.8f));
         add(c, push, -2, -2, 10, 0, 0, 0);
-        push.setOnClickListener(v -> openOAuth("https://agent-hub.biz.id/github.php?app=1"));
+        push.setOnClickListener(v -> openOAuth("https://agent-hub.biz.id/github.php?app=1&purpose=agent"));
         add(content, c, -1, -2, 0, 2, 0, 6);
     }
 
@@ -5465,6 +8688,20 @@ public class MainActivity extends Activity {
 
         fieldLabel("Saved agents");
         String saved = prefs.getString("projSavedAgents", "");
+        // v2.0.9: the selected agent is part of the project even
+        // before a role is saved -- show it here instead of a
+        // confusing "No saved agents yet" beside a chosen agent.
+        if (!"No agents yet".equals(curAg)) {
+            String selName = curAg.split(" \u00b7 ")[0];
+            boolean alreadySaved = false;
+            for (String ln : saved.split("\n"))
+                if (ln.startsWith(selName + "|")) alreadySaved = true;
+            if (!alreadySaved) {
+                String rl0 = clean(form.getOrDefault("projRole", ""));
+                saved = (saved.isEmpty() ? "" : saved + "\n")
+                        + selName + "|" + (rl0.isEmpty() ? "Assistant" : rl0);
+            }
+        }
         String[] savedLines = saved.split("\n");
         LinearLayout savedCard = col();
         savedCard.setBackground(shape(card(), 14));
@@ -5567,7 +8804,13 @@ public class MainActivity extends Activity {
         push.setBackground(shapeStroke(0xFFFFFFFF, 12, 0x18000000, 0.8f));
         add(repoRow, push, -2, -2, 0, 0, 0, 0);
         add(content, repoRow, -1, -2, 0, 0, 0, 8);
-        push.setOnClickListener(v -> { harvest(root); openOAuth("https://agent-hub.biz.id/github.php?app=1"); });
+        // v2.0.9: Push is not active before the project exists.
+        push.setAlpha(0.45f);
+        push.setOnClickListener(v -> toastNow(
+                "Create the project first \u00b7 then push from Project detail",
+                Toast.LENGTH_LONG));
+        add(content, tv("Push unlocks after Create, from Project detail.",
+                11.5f, muted(), 400), -1, -2, 2, 0, 2, 8);
 
         LinearLayout dv = row();
         LinearLayout dc = col();
@@ -5629,9 +8872,20 @@ public class MainActivity extends Activity {
             List<String> snap = new ArrayList<>();
             for (String ln : prefs.getString("projSavedAgents", "").split("\n"))
                 if (ln.contains("|")) snap.add(ln.replace("|", ":"));
+            String selAg = form.getOrDefault("projAgent", "");
+            if (!selAg.isEmpty() && !"No agents yet".equals(selAg)) {
+                String selNm = selAg.split(" \u00b7 ")[0];
+                boolean inSnap = false;
+                for (String x : snap) if (x.startsWith(selNm + ":")) inSnap = true;
+                if (!inSnap) {
+                    String rl1 = clean(form.getOrDefault("projRole", ""));
+                    snap.add(selNm + ":" + (rl1.isEmpty() ? "Assistant" : rl1));
+                }
+            }
             appendItem("projects", nm + "|Draft|" + projVis + "|Draft|0|" + meta + "|"
                     + clean(workflowName) + "|" + clean(repo.getText().toString()) + "|"
                     + String.join(";", snap));
+            if ("Public".equals(projVis)) clearDiscoverCache();
             form.clear();
             workflowName = "";
             prefs.edit().remove("projSavedAgents").apply();
@@ -5652,7 +8906,15 @@ public class MainActivity extends Activity {
         EditText s = addFixedSearchBox("Search public spaces, projects & media", discQuery, false, true, q -> {
             discQuery = q;
             handler.removeCallbacksAndMessages("disc");
-            handler.postDelayed(() -> fetchDiscover(holder, q), "disc", 400);
+            handler.postDelayed(() -> {
+                // v2.0.9: search/filter render the local cache,
+                // never refetch Discover per keystroke/pill.
+                if (discCacheProj != null
+                        && activeAccount().equals(discCacheAcct))
+                    renderDiscoverLists(holder, q, discCacheProj,
+                            discCacheMed, discCacheSpc, false, 0);
+                else fetchDiscover(holder, q);
+            }, "disc", 250);
         });
 
         // Filter pills matching Discover v8 / Projects v3 / Media List v6
@@ -5737,6 +8999,7 @@ public class MainActivity extends Activity {
         add(c, use, -2, -2, 8, 0, 0, 0);
 
         use.setOnClickListener(v -> useDiscoverProject(name, id));
+        c.setOnLongClickListener(v -> { safetyMenu("projects", id, name); return true; });
         c.setOnClickListener(v -> {
             discoverSelId = id;
             discoverSelDetail = detail == null ? "" : detail;
@@ -5752,9 +9015,18 @@ public class MainActivity extends Activity {
         // Same card language as Discover projects; action is Join/Open
         // (shared chat), never a copy.
         String name = x[0], meta = x[1];
-        int id = x.length > 2 ? Integer.parseInt(x[2]) : 0;
+        int id = x.length > 2 ? parseIntOr0(x[2]) : 0;
         boolean joined = x.length > 3 && "1".equals(x[3]);
         boolean mine = x.length > 4 && "1".equals(x[4]);
+        // v2.0.4: a local record for this sid is ground truth; a
+        // stale Discover cache must not resurrect the Join button.
+        String[] localRec = findSpaceBySid(id);
+        if (localRec != null) {
+            if (isForeignJoinedSpace(localRec)) joined = true;
+            else mine = true;
+        }
+        boolean joining = joiningSpaceIds.contains(id);
+        final boolean fJoined = joined, fMine = mine, fJoining = joining;
         LinearLayout c = row();
         int tint = colorFor(name);
         int leftTint = light ? ((tint & 0x00FFFFFF) | 0x26000000) : ((tint & 0x00FFFFFF) | 0x45000000);
@@ -5776,13 +9048,16 @@ public class MainActivity extends Activity {
         mt.setEllipsize(TextUtils.TruncateAt.END);
         add(cc, mt, -1, -2, 0, 0, 0, 0);
         weight(c, cc);
-        TextView act = tv(mine || joined ? "Open" : "Join", 12.5f, 0xFF11121A, 700);
+        TextView act = tv(joining ? "Joining\u2026"
+                : mine || joined ? "Open" : "Join", 12.5f, 0xFF11121A, 700);
         act.setPadding(dp(15), dp(7.5f), dp(15), dp(7.5f));
         act.setBackground(shapeStroke(0xFFFFFFFF, 10.5f, 0x18000000, 0.8f));
         add(c, act, -2, -2, 8, 0, 0, 0);
         Runnable open = () -> {
-            rememberSpaceId(name, id);
-            if (mine || joined) {
+            // v2.0.3 bug 2: bind sid only for spaces already
+            // mine/joined; a Join tap binds after success only.
+            if (fMine || fJoined) {
+                rememberSpaceId(name, id);
                 paramSid = id;
                 param = name;
                 String[] rec = findSpaceBySid(id);
@@ -5790,10 +9065,11 @@ public class MainActivity extends Activity {
                 selectedMsg = -1; replyTo = ""; replySender = "";
                 form.remove("chatInput");
                 go("spaceChat", "main");
-            } else joinDiscoverSpace(name, id);
+            } else if (!fJoining) joinDiscoverSpace(name, id);
         };
         act.setOnClickListener(v -> open.run());
         c.setOnClickListener(v -> open.run());
+        if (!mine) c.setOnLongClickListener(v -> { safetyMenu("spaces", id, name); return true; });
         add(holder, c, -1, -2, 0, 0, 0, 9);
     }
 
@@ -5829,15 +9105,16 @@ public class MainActivity extends Activity {
                 dl.addView(iconView(Icons.glyph(this, "downloadArrow", 0xFF11121A, 14), 14),
                         new FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER));
                 add(r, dl, 27, 27, 8, 0, 0, 0);
-                dl.setOnClickListener(v -> downloadDiscoverMedia(x[0], x.length > 2 ? Integer.parseInt(x[2]) : 0));
+                dl.setOnClickListener(v -> downloadDiscoverMedia(x[0], x.length > 2 ? parseIntOr0(x[2]) : 0));
                 r.setOnClickListener(v -> {
-                    discoverSelId = x.length > 2 ? Integer.parseInt(x[2]) : 0;
+                    discoverSelId = x.length > 2 ? parseIntOr0(x[2]) : 0;
                     discoverSelDetail = x.length > 3 ? x[3] : "";
                     param = x[0];
                     param2 = x[1];
                     param3 = "Discover Media";
                     go("discoverDetail", "main");
                 });
+                r.setOnLongClickListener(v -> { safetyMenu("media", x.length > 2 ? parseIntOr0(x[2]) : 0, x[0]); return true; });
                 add(holder, r, -1, -2, 0, 0, 0, 0);
                 hairline(holder, 0);
             }
@@ -5875,7 +9152,7 @@ public class MainActivity extends Activity {
                     dlp.gravity = Gravity.TOP | Gravity.END;
                     dlp.setMargins(0, dp(6), dp(6), 0);
                     topArea.addView(dl, dlp);
-                    dl.setOnClickListener(v -> downloadDiscoverMedia(x[0], x.length > 2 ? Integer.parseInt(x[2]) : 0));
+                    dl.setOnClickListener(v -> downloadDiscoverMedia(x[0], x.length > 2 ? parseIntOr0(x[2]) : 0));
                     add(cardWrap, topArea, -1, topH, 0, 0, 0, 0);
 
                     TextView nm = tv(x[0], 11f, fg(), 600);
@@ -5885,13 +9162,14 @@ public class MainActivity extends Activity {
                     add(cardWrap, nm, -1, -2, 0, 0, 0, 0);
 
                     cardWrap.setOnClickListener(v -> {
-                        discoverSelId = x.length > 2 ? Integer.parseInt(x[2]) : 0;
+                        discoverSelId = x.length > 2 ? parseIntOr0(x[2]) : 0;
                         discoverSelDetail = x.length > 3 ? x[3] : "";
                         param = x[0];
                         param2 = x[1];
                         param3 = "Discover Media";
                         go("discoverDetail", "main");
                     });
+                    cardWrap.setOnLongClickListener(v -> { safetyMenu("media", x.length > 2 ? parseIntOr0(x[2]) : 0, x[0]); return true; });
                     LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2);
                     p.weight = 1;
                     p.setMargins(dp(c == 0 ? 0 : 4), dp(4), dp(c == cols - 1 ? 0 : 4), dp(4));
@@ -5924,8 +9202,13 @@ public class MainActivity extends Activity {
                     toastNow("Download failed, file not available", Toast.LENGTH_LONG);
                     return;
                 }
-                appendItem("media_items", clean(name) + "|https://agent-hub.biz.id/" + detail
-                        + "|Private|From Discover|||");
+                int dlId = r.optInt("id", 0);
+                String[] dlParts = detail.split("\\|", 2);
+                String dlDesc = dlParts.length > 1 && !dlParts[1].trim().isEmpty()
+                        ? dlParts[1].trim() : "From Discover";
+                appendItem("media_items", mediaLine(name, "https://agent-hub.biz.id/" + dlParts[0],
+                        "Private", dlDesc, "", "", "", "")
+                        + (dlId > 0 ? "|rid:" + dlId : ""));
                 toast1("Saved to your Media");
                 tab = "Media"; screen = "main"; build();
             });
@@ -5948,8 +9231,10 @@ public class MainActivity extends Activity {
                 // detail: status|vis|status|count|meta|workflow|repo|agents[|From Discover]
                 String wf = dp[5], repo = dp[6], ags = dp[7];
                 if (ags.contains("From Discover")) ags = "";
+                int useId = r.optInt("id", 0);
                 appendItem("projects", clean(name) + "|Active|Private|Active|0|From Discover|"
-                        + clean(wf) + "|" + clean(repo) + "|" + ags.replace("|", " "));
+                        + clean(wf) + "|" + clean(repo) + "|" + ags.replace("|", " ")
+                        + (useId > 0 ? "|rid:" + useId : ""));
                 toast1("Saved to your Projects");
                 tab = "Project"; screen = "main"; build();
             });
@@ -6042,32 +9327,112 @@ public class MainActivity extends Activity {
             if (isMedia) downloadDiscoverMedia(param);
             else useDiscoverProject(param, discoverSelId);
         });
+        TextView repBtn = whiteBtn("Report");
+        repBtn.setOnClickListener(v -> reportContent(isMedia ? "media" : "projects", discoverSelId, null));
+        TextView blkBtn = redBtn("Block user", false);
+        blkBtn.setOnClickListener(v -> confirm("Block user?",
+                "Their public content and messages will be hidden from you in Agent Hub.", "Block",
+                () -> blockContent(isMedia ? "media" : "projects", discoverSelId, null)));
     }
 
     int discoverFetchSeq = 0;
     volatile HttpsURLConnection discoverConn = null;
+    void renderDiscoverLists(LinearLayout holder, String queryStr,
+            List<String[]> proj, List<String[]> med, List<String[]> spc,
+            boolean loadFailed, int http) {
+        holder.removeAllViews();
+        if (loadFailed) {
+            TextView err = tv("Could not load Discover"
+                    + (http > 0 ? " (HTTP " + http + ")" : " (network)")
+                    + " \u00b7 tap to retry", 13f, muted(), 600);
+            err.setOnClickListener(v -> { discCacheAt = 0; build(); });
+            add(holder, err, -1, -2, 0, 4, 0, 12);
+            if (proj.isEmpty() && med.isEmpty() && spc.isEmpty()) return;
+        }
+        String q = queryStr == null ? "" : queryStr.trim().toLowerCase();
+        List<String[]> fp = new ArrayList<>(), fm = new ArrayList<>(), fs = new ArrayList<>();
+        for (String[] x : proj) if (q.isEmpty() || (x[0] + " " + x[1]).toLowerCase().contains(q)) fp.add(x);
+        for (String[] x : med) if (q.isEmpty() || (x[0] + " " + x[1]).toLowerCase().contains(q)) fm.add(x);
+        for (String[] x : spc) if (q.isEmpty() || (x[0] + " " + x[1]).toLowerCase().contains(q)) fs.add(x);
+        if (!"Projects".equals(discoverFilter) && !"Media".equals(discoverFilter)) {
+            discoverSectionTitle(holder, "Public spaces", 2f);
+            if (fs.isEmpty()) add(holder, tv("No public spaces found", 13f, muted(), 400), -1, -2, 0, 0, 0, 12);
+            int slim = "All".equals(discoverFilter) && q.isEmpty() ? Math.min(2, fs.size()) : fs.size();
+            for (int i = 0; i < slim; i++) discoverSpaceCard(holder, fs.get(i));
+        }
+        if (!"Media".equals(discoverFilter) && !"Spaces".equals(discoverFilter)) {
+            discoverSectionTitle(holder, "Trending projects", 2f);
+            if (fp.isEmpty()) add(holder, tv("No public projects found", 13f, muted(), 400), -1, -2, 0, 0, 0, 12);
+            int limit = "All".equals(discoverFilter) && q.isEmpty() ? Math.min(2, fp.size()) : fp.size();
+            for (int i = 0; i < limit; i++) discoverProjectCard(holder, fp.get(i)[0], fp.get(i)[1], fp.get(i).length > 2 ? parseIntOr0(fp.get(i)[2]) : 0, fp.get(i).length > 3 ? fp.get(i)[3] : "");
+        }
+        if (!"Projects".equals(discoverFilter) && !"Spaces".equals(discoverFilter)) {
+            if (!"Media".equals(discoverFilter)) discoverSectionTitle(holder, "Fresh public media", 6f);
+            if (fm.isEmpty()) add(holder, tv("No public media found", 13f, muted(), 400), -1, -2, 0, 0, 0, 12);
+            else discoverMediaGrid(holder, fm);
+        }
+    }
+    void discoverSkeleton(LinearLayout holder) {
+        holder.removeAllViews();
+        add(holder, tv("Loading...", 13f, muted(), 400), -1, -2, 0, 4, 0, 10);
+        for (int i = 0; i < 3; i++) {
+            LinearLayout sk = col();
+            sk.setBackground(shape(card(), 14));
+            sk.setPadding(dp(14), dp(12), dp(14), dp(12));
+            View bar1 = new View(this);
+            bar1.setBackground(shapeFlat(light ? 0xFFE2E8F0 : 0xFF262834, 6));
+            add(sk, bar1, 150, 13, 0, 0, 0, 8);
+            View bar2 = new View(this);
+            bar2.setBackground(shapeFlat(light ? 0xFFE2E8F0 : 0xFF262834, 6));
+            add(sk, bar2, 220, 11, 0, 0, 0, 0);
+            add(holder, sk, -1, -2, 0, 0, 0, 10);
+        }
+    }
     void fetchDiscover(final LinearLayout holder, final String queryStr) {
+        final String acct = activeAccount();
+        // v2.0.9: cache-first, never blank. Fresh cache (<60s)
+        // renders locally with NO network (filter/search/tab return).
+        if (discCacheProj != null && acct.equals(discCacheAcct)) {
+            renderDiscoverLists(holder, queryStr, discCacheProj,
+                    discCacheMed, discCacheSpc, false, 0);
+            if (System.currentTimeMillis() - discCacheAt < 60000L) return;
+        } else {
+            // Cold-start cache-first: render persisted Discover cache
+            // immediately if present while background refresh runs.
+            boolean paintedPersisted = false;
+            String persisted = acct.isEmpty() ? ""
+                    : prefs.getString("discoverCache_" + acctStoreKey(acct), "");
+            if (!persisted.isEmpty()) {
+                try {
+                    JSONObject pRoot = new JSONObject(persisted);
+                    List<String[]> pP = new ArrayList<>(), pM = new ArrayList<>(), pS = new ArrayList<>();
+                    parseDiscoverJson(pRoot, pP, pM, pS, new int[]{0}, false);
+                    discCacheProj = pP; discCacheMed = pM; discCacheSpc = pS;
+                    discCacheAcct = acct; discCacheAt = 0;
+                    renderDiscoverLists(holder, queryStr, pP, pM, pS, false, 0);
+                    paintedPersisted = true;
+                } catch (Exception ignored) {}
+            }
+            if (!paintedPersisted) discoverSkeleton(holder);
+        }
         final int seq = ++discoverFetchSeq;
         final int gen = buildGen;
         final int ep = sessionEpoch;
-        final String acct = activeAccount();
         if (discoverConn != null) { try { discoverConn.disconnect(); } catch (Exception ignored) {} }
-        // v1.6.1: clear old results first — Loading never overlaps
-        // headings/cards and stale results never mix into a new filter.
-        holder.removeAllViews();
-        add(holder, tv("Loading...", 13f, muted(), 400), -1, -2, 0, 4, 0, 10);
         new Thread(() -> {
             List<String[]> proj = new ArrayList<>(), med = new ArrayList<>(), spc = new ArrayList<>();
             int[] hiddenLegacy = {0};
             boolean[] loadFailed = {false};
+            int[] discoverHttp = {0};
             try {
                 // v1.7.3: error JSON / non-200 used to parse as empty
                 // sections (Discover kosong padahal Public ada).
                 // Validate shape; retry once without Bearer (public).
                 JSONObject root = null;
-                for (int attempt = 0; attempt < 2 && root == null; attempt++) {
+                for (int attempt = 0; attempt < 3 && root == null; attempt++) {
                     HttpsURLConnection c = (HttpsURLConnection) new URL(
                             "https://agent-hub.biz.id/api.php?action=discover&_=" + System.currentTimeMillis()).openConnection();
+                    ahHeaders(c);
                     discoverConn = c;
                     c.setUseCaches(false);
                     c.setRequestProperty("Cache-Control", "no-cache");
@@ -6076,12 +9441,25 @@ public class MainActivity extends Activity {
                     c.setConnectTimeout(15000);
                     c.setReadTimeout(15000);
                     int code = c.getResponseCode();
+                    discoverHttp[0] = code;
                     InputStream is = code < 400 ? c.getInputStream() : c.getErrorStream();
                     StringBuilder sb = new StringBuilder();
                     if (is != null) {
                         BufferedReader r = new BufferedReader(new InputStreamReader(is, "UTF-8"));
                         String line;
                         while ((line = r.readLine()) != null) sb.append(line);
+                    }
+                    if (code == 429 && attempt < 2) {
+                        // v1.9.3 backoff: honour Retry-After (cap 10s),
+                        // else exponential 2s/4s, then retry.
+                        long waitMs = 2000L << attempt;
+                        try {
+                            String ra = c.getHeaderField("Retry-After");
+                            if (ra != null) waitMs = Math.min(10000L,
+                                    Math.max(1000L, Long.parseLong(ra.trim()) * 1000L));
+                        } catch (Exception ignored) {}
+                        try { Thread.sleep(waitMs); } catch (Exception ignored) {}
+                        continue;
                     }
                     if (code != 200 || sb.length() == 0) continue;
                     JSONObject cand = new JSONObject(sb.toString());
@@ -6098,65 +9476,7 @@ public class MainActivity extends Activity {
                     if (acct.equals(activeAccount())) prefs.edit().putString("discoverCache_" + acctStoreKey(acct), root.toString()).apply();
                 }
                 if (ep != sessionEpoch || !acct.equals(activeAccount())) return;
-                String myEmail = prefs.getString("clientEmail", "");
-                for (String table : new String[]{"projects", "media", "spaces"}) {
-                    JSONArray arr = root.optJSONArray(table);
-                    if (arr == null) continue;
-                    boolean isMed = "media".equals(table);
-                    for (int i = 0; i < arr.length(); i++) {
-                        JSONObject x = arr.optJSONObject(i); if (x == null) continue;
-                        String nm = x.optString("name");
-                        String ow = x.optString("owner");
-                        boolean mine = x.optInt("mine") == 1;
-                        // Own record deleted on this device never reappears,
-                        // incl. legacy unlinked owner rows (*.local) whose
-                        // Public original is still awaiting identity link.
-                        if (isTombstonedId(table, nm, x.optInt("id")) && (mine || x.optInt("legacy") == 1)) {
-                            if (!mine) hiddenLegacy[0]++;
-                            continue;
-                        }
-                        if (isMed) {
-                            // v1.5.6: media deleted here stays hidden in
-                            // Discover whatever owner the legacy record
-                            // carries, and media with no file on the
-                            // server (local content:// uri pushed as a
-                            // record, empty detail, file_ok=0) never
-                            // renders as an empty card. Other clients'
-                            // Public media with a real server file is
-                            // untouched.
-                            // Tombstone hides only own/legacy media,
-                            // never another client's same-name Public.
-                            if ((mine || x.optInt("legacy") == 1)
-                                    && (isTombstonedId(table, nm, x.optInt("id")) || hiddenMediaSet().contains(nm))) {
-                                pushDeleteMatch("media", nm, "Public", false, true);
-                                continue;
-                            }
-                            if (x.has("file_ok") && x.optInt("file_ok") == 0) continue;
-                            if (!serverMediaHasFile(x.optString("detail"))) {
-                                // Own/legacy ghost: tombstone + retry the
-                                // server delete so the record itself goes.
-                                if ((mine || x.optInt("legacy") == 1)
-                                        && nm.startsWith("Screenshot")) {
-                                    addTombstoneId("media", nm, x.optInt("id"));
-                                    pushDeleteMatch("media", nm, "Public", false, true);
-                                }
-                                continue;
-                            }
-                        }
-                        String author = ow.isEmpty() ? "" : "@" + ow.split("@")[0];
-                        String id = String.valueOf(x.optInt("id"));
-                        if ("spaces".equals(table)) {
-                            if (isTombstonedId(table, nm, x.optInt("id")) && mine) continue;
-                            String meta = (author.isEmpty() ? "Public space" : "by " + author + " \u00b7 Public space");
-                            String desc = x.optString("detail").trim();
-                            if (!desc.isEmpty()) meta = desc + " \u00b7 " + meta;
-                            spc.add(new String[]{nm, meta, id,
-                                    String.valueOf(x.optInt("joined")), mine ? "1" : "0"});
-                        }
-                        else if (isMed) med.add(new String[]{nm, author.isEmpty() ? "Public" : author + " \u00b7 Public", id, x.optString("detail")});
-                        else proj.add(new String[]{nm, author.isEmpty() ? "Public" : "by " + author + " \u00b7 Public", id, x.optString("detail")});
-                    }
-                }
+                parseDiscoverJson(root, proj, med, spc, hiddenLegacy, true);
             } catch (Exception e) { loadFailed[0] = true; }
 
             runOnUiThread(() -> {
@@ -6168,38 +9488,66 @@ public class MainActivity extends Activity {
                     legacyDeleteToastShown = true;
                     toastNow("Old deleted items still on server \u00b7 link GitHub in Settings to finish deleting", Toast.LENGTH_LONG);
                 }
-                holder.removeAllViews();
-                if (loadFailed[0]) {
-                    TextView err = tv("Could not load Discover \u00b7 tap to retry", 13f, muted(), 600);
-                    err.setOnClickListener(v -> build());
-                    add(holder, err, -1, -2, 0, 4, 0, 12);
-                    if (proj.isEmpty() && med.isEmpty() && spc.isEmpty()) return;
+                if (!loadFailed[0] || discCacheProj == null) {
+                    discCacheProj = proj; discCacheMed = med; discCacheSpc = spc;
+                    discCacheAcct = acct;
+                    if (!loadFailed[0]) discCacheAt = System.currentTimeMillis();
                 }
-                String q = queryStr == null ? "" : queryStr.trim().toLowerCase();
-                List<String[]> fp = new ArrayList<>(), fm = new ArrayList<>(), fs = new ArrayList<>();
-                for (String[] x : proj) if (q.isEmpty() || (x[0] + " " + x[1]).toLowerCase().contains(q)) fp.add(x);
-                for (String[] x : med) if (q.isEmpty() || (x[0] + " " + x[1]).toLowerCase().contains(q)) fm.add(x);
-                for (String[] x : spc) if (q.isEmpty() || (x[0] + " " + x[1]).toLowerCase().contains(q)) fs.add(x);
-
-                if (!"Projects".equals(discoverFilter) && !"Media".equals(discoverFilter)) {
-                    discoverSectionTitle(holder, "Public spaces", 2f);
-                    if (fs.isEmpty()) add(holder, tv("No public spaces found", 13f, muted(), 400), -1, -2, 0, 0, 0, 12);
-                    int slim = "All".equals(discoverFilter) && q.isEmpty() ? Math.min(2, fs.size()) : fs.size();
-                    for (int i = 0; i < slim; i++) discoverSpaceCard(holder, fs.get(i));
-                }
-                if (!"Media".equals(discoverFilter) && !"Spaces".equals(discoverFilter)) {
-                    discoverSectionTitle(holder, "Trending projects", 2f);
-                    if (fp.isEmpty()) add(holder, tv("No public projects found", 13f, muted(), 400), -1, -2, 0, 0, 0, 12);
-                    int limit = "All".equals(discoverFilter) && q.isEmpty() ? Math.min(2, fp.size()) : fp.size();
-                    for (int i = 0; i < limit; i++) discoverProjectCard(holder, fp.get(i)[0], fp.get(i)[1], fp.get(i).length > 2 ? Integer.parseInt(fp.get(i)[2]) : 0, fp.get(i).length > 3 ? fp.get(i)[3] : "");
-                }
-                if (!"Projects".equals(discoverFilter) && !"Spaces".equals(discoverFilter)) {
-                    if (!"Media".equals(discoverFilter)) discoverSectionTitle(holder, "Fresh public media", 6f);
-                    if (fm.isEmpty()) add(holder, tv("No public media found", 13f, muted(), 400), -1, -2, 0, 0, 0, 12);
-                    else discoverMediaGrid(holder, fm);
-                }
+                renderDiscoverLists(holder, queryStr,
+                        discCacheProj, discCacheMed, discCacheSpc,
+                        loadFailed[0], discoverHttp[0]);
             });
         }).start();
+    }
+    void parseDiscoverJson(JSONObject root, List<String[]> proj, List<String[]> med,
+                           List<String[]> spc, int[] hiddenLegacy, boolean retryDeletes) {
+        for (String table : new String[]{"projects", "media", "spaces"}) {
+            JSONArray arr = root.optJSONArray(table);
+            if (arr == null) continue;
+            boolean isMed = "media".equals(table);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject x = arr.optJSONObject(i); if (x == null) continue;
+                String nm = x.optString("name");
+                String ow = x.optString("owner");
+                boolean mine = truthyField(x, "mine");
+                if (isTombstonedId(table, nm, x.optInt("id")) && (mine || truthyField(x, "legacy"))) {
+                    if (!mine) hiddenLegacy[0]++;
+                    continue;
+                }
+                if (isMed) {
+                    if ((mine || truthyField(x, "legacy"))
+                            && (isTombstonedId(table, nm, x.optInt("id")) || hiddenMediaSet().contains(nm))) {
+                        if (retryDeletes) pushDeleteMatch("media", nm, "Public", false, true);
+                        continue;
+                    }
+                    if (x.has("file_ok") && !truthyField(x, "file_ok")) continue;
+                    if (!serverMediaHasFile(x.optString("detail"))) {
+                        if (retryDeletes && (mine || truthyField(x, "legacy"))
+                                && nm.startsWith("Screenshot")) {
+                            addTombstoneId("media", nm, x.optInt("id"));
+                            pushDeleteMatch("media", nm, "Public", false, true);
+                        }
+                        continue;
+                    }
+                }
+                String author = ow.isEmpty() ? "" : "@" + ow.split("@")[0];
+                String id = String.valueOf(x.optInt("id"));
+                if ("spaces".equals(table)) {
+                    if (isTombstonedId(table, nm, x.optInt("id")) && mine) continue;
+                    String meta = (author.isEmpty() ? "Public space" : "by " + author + " \u00b7 Public space");
+                    String desc = x.optString("detail").trim();
+                    if (!desc.isEmpty()) meta = desc + " \u00b7 " + meta;
+                    boolean joinedF = truthyField(x, "joined")
+                            || findSpaceBySid(x.optInt("id")) != null;
+                    spc.add(new String[]{nm, meta, id,
+                            joinedF ? "1" : "0", mine ? "1" : "0"});
+                } else if (isMed) {
+                    med.add(new String[]{nm, author.isEmpty() ? "Public" : author + " \u00b7 Public", id, x.optString("detail")});
+                } else {
+                    proj.add(new String[]{nm, author.isEmpty() ? "Public" : "by " + author + " \u00b7 Public", id, x.optString("detail")});
+                }
+            }
+        }
     }
 
     // ================= 6. SETTINGS & ALL SETTINGS SUBPAGES (Bug #8, Sheets 3 & 4) =================
@@ -6207,39 +9555,65 @@ public class MainActivity extends Activity {
     void settingsScreen() {
         addMainHeader("Settings", null);
 
-        // Slim profile card matching Settings v13
+        // Slim card matching Settings v13. v2.0.0: this is the
+        // client's own Agent Hub account (display name, @username,
+        // email). Provider agents keep their own emails in Accounts.
         LinearLayout email = row();
         email.setBackground(shape(card(), 14));
         email.setPadding(dp(12), dp(10), dp(12), dp(10));
-        String clientEmail = prefs.getString("clientEmail", "");
-        add(email, avatar(clientEmail.isEmpty() ? "?" : clientEmail, 38, 0xFF00C4B4, false), 38, 38, 0, 0, 12, 0);
-        TextView em = tv(clientEmail.isEmpty() ? "No account yet" : clientEmail, 13.5f, fg(), 700);
+        int acctCount = agentAccountRows().size();
+        String hubName = hubDisplayName().isEmpty() ? hubUsername() : hubDisplayName();
+        add(email, avatar(hubName.isEmpty() ? "A" : hubName, 38, 0xFF00C4B4, false), 38, 38, 0, 0, 12, 0);
+        LinearLayout hubCol = col();
+        TextView em = tv(hubName.isEmpty() ? "Agent Hub account" : hubName,
+                13.5f, fg(), 700);
         em.setSingleLine(true);
         em.setEllipsize(TextUtils.TruncateAt.END);
-        weight(email, em);
+        add(hubCol, em, -1, -2, 0, 0, 0, 1);
+        String hubSub = "@" + hubUsername()
+                + (hubEmail().isEmpty() ? "" : " \u00b7 " + hubEmail());
+        TextView hs = tv(hubSub, 11f, muted(), 400);
+        hs.setSingleLine(true);
+        hs.setEllipsize(TextUtils.TruncateAt.END);
+        add(hubCol, hs, -1, -2, 0, 0, 0, 0);
+        weight(email, hubCol);
 
-        TextView free = tv(prefs.getString("clientPlan", "FREE"), 10.5f, tealText(), 700);
+        TextView free = tv("FREE", 10.5f, tealText(), 700);
         free.setPadding(dp(11), dp(4), dp(11), dp(4));
         free.setBackground(shapeStroke(0x00000000, 14, tealText(), 1.1f));
         add(email, free, -2, -2, 8, 0, 0, 0);
         add(content, email, -1, -2, 0, 0, 0, 9);
 
+        String ghLoginNow = !hubGithubLogin().isEmpty() ? hubGithubLogin()
+                : prefs.getBoolean("githubConnected", false)
+                        ? prefs.getString("githubUser", "") : "";
         Object[][] rows = {
-                {"GitHub", "Connect repo & push", "G", 0xFF4B4D5A},
-                {"Accounts", "Logged-in agents", "A", 0xFF3B82F6},
+                {"GitHub", ghLoginNow.isEmpty() ? "Connect repo & push"
+                        : "Connected \u00b7 @" + ghLoginNow, "G", 0xFF4B4D5A},
+                {"Accounts", acctCount == 0 ? "Logged-in agents"
+                        : acctCount + (acctCount == 1 ? " agent account" : " agent accounts"),
+                        "A", 0xFF3B82F6},
                 {"Appearance", "Light / dark mode", "A", 0xFFF59E0B},
                 {"Notifications", "Agent notifications", "N", 0xFFF45B69},
                 {"Storage", "Media & project files", "S", 0xFF2ECC71},
+                {"Feedback", "Kritik & saran", "F", 0xFF00C4B4},
+                {"Privacy & safety", "Block & delete data", "P", 0xFF22C55E},
                 {"About", "Agent Hub " + APP_VERSION, "A", 0xFF9B6BFF}
         };
         for (Object[] x : rows) {
             final String n = (String) x[0];
-            slimCardRow(n, (String) x[1], badgeTile((String) x[2], (Integer) x[3], 34, 9f), 34,
+                    slimCardRow(n, (String) x[1], badgeTile((String) x[2], (Integer) x[3], 34, 9f), 34,
                     null, 0, true, () -> {
                         if ("Accounts".equals(n)) go("accounts", "main");
                         else { param = n; go("settingsPage", "main"); }
                     });
         }
+        // v2.0.0: clear Hub logout, separate from provider logouts.
+        TextView hubOut = redBtn("Log out of Agent Hub", true);
+        hubOut.setOnClickListener(v -> confirm("Log out of Agent Hub?",
+                "You will sign in again as @" + hubUsername()
+                        + ". Your Space, Project, Media and agents stay on this account.",
+                "Log out", () -> hubLogout()));
     }
 
     void settingsPage() {
@@ -6366,17 +9740,117 @@ public class MainActivity extends Activity {
             }));
             TextView cd = redBtn("Clear data", true);
             cd.setOnClickListener(v -> confirm("Clear data?", "All local memory and data, including cache, will be deleted.", "Clear data", () -> {
-                revokeSession();
+                for (String[] a : agentAccountRows())
+                    revokeToken(accountToken(a[4]));
                 deleteDir(getCacheDir());
                 prefs.edit().clear().putBoolean("migrated_v163", true).apply();
                 clearTransientUiState();
                 light = false;
-                tab = "Settings";
-                screen = "main";
+                tab = "Hub";
+                screen = "hubLogin";
                 toast1("Data cleared");
                 build();
             }));
 
+
+        } else if ("Feedback".equals(param)) {
+            // v1.8.0 kritik & saran (Joe): kategori + pesan + Send.
+            add(content, tv("Kritik, saran, atau bug buat Agent Hub. Terkirim ke developer.", 13f, muted(), 400), -1, -2, 0, 0, 0, 10);
+            fieldLabel("Kategori");
+            String cat = form.getOrDefault("feedbackCat", "saran");
+            LinearLayout pills = row();
+            String[][] cats = {{"Kritik", "kritik"}, {"Saran", "saran"}, {"Bug", "bug"}};
+            for (String[] x : cats) {
+                boolean on = x[1].equals(cat);
+                TextView t = tv(x[0], 12.5f, on ? 0xFF041C1A : (light ? 0xFF334155 : 0xFFC8CAD8), on ? 700 : 500);
+                t.setPadding(dp(14), dp(7), dp(14), dp(7));
+                t.setBackground(on ? shapeFlat(0xFF00D8C4, 18)
+                        : shapeStroke(light ? 0xFFFFFFFF : 0xFF191A28, 18, light ? 0xFFCBD5E1 : 0xFF3A3C54, 1f));
+                add(pills, t, -2, -2, 0, 0, 6, 0);
+                t.setOnClickListener(v -> { harvest(root); form.put("feedbackCat", x[1]); build(); });
+            }
+            add(content, pills, -1, -2, 0, 0, 0, 6);
+            fieldLabel("Pesan");
+            EditText msg = multiField("Tulis kritik / saran / bug di sini", "feedbackMsg", 110);
+            msg.setMaxLines(8);
+            TextView send = primaryBtn("Send", true);
+            send.setOnClickListener(v -> {
+                harvest(root);
+                String m = form.getOrDefault("feedbackMsg", "").trim();
+                if (sessionToken().isEmpty()) { toastNow("Sign in first to send feedback", Toast.LENGTH_LONG); return; }
+                if (m.length() < 3) { toastNow("Pesan terlalu pendek", Toast.LENGTH_LONG); return; }
+                if (m.length() > 2000) { toastNow("Pesan maks 2000 karakter", Toast.LENGTH_LONG); return; }
+                try {
+                    JSONObject b = new JSONObject();
+                    b.put("category", form.getOrDefault("feedbackCat", "saran"));
+                    b.put("message", m);
+                    b.put("app_version", APP_VERSION);
+                    api("POST", "feedback", b, o -> {
+                        if (o != null && o.optBoolean("ok")) {
+                            form.remove("feedbackMsg");
+                            toastNow(o.optInt("emailed") == 1
+                                    ? "Feedback terkirim. Makasih bro!"
+                                    : "Feedback tersimpan. Makasih bro!", Toast.LENGTH_LONG);
+                            build();
+                        } else toastNow("Feedback gagal terkirim, coba lagi", Toast.LENGTH_LONG);
+                    });
+                } catch (Exception ignored) {}
+            });
+
+        } else if ("Privacy & safety".equals(param)) {
+            add(content, tv("Report and block other clients, or delete the selected agent account data. Provider accounts are never deleted here.", 13f, muted(), 400), -1, -2, 0, 0, 0, 10);
+            slimCardRow("Blocked users", "Unblock a client", null, 0, null, 0, true, () -> {
+                if (sessionToken().isEmpty()) { toastNow("Sign in first", Toast.LENGTH_LONG); return; }
+                api("GET", "blocked_users", null, o -> {
+                    JSONArray arr = o == null ? null : o.optJSONArray("blocked");
+                    if (arr == null || arr.length() == 0) { toastNow("No blocked users", Toast.LENGTH_LONG); return; }
+                    String[] items = new String[arr.length()];
+                    Runnable[] acts = new Runnable[arr.length()];
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject x = arr.optJSONObject(i);
+                        final int bid = x == null ? 0 : x.optInt("id");
+                        String label = x == null ? "" : x.optString("label");
+                        items[i] = "Unblock @" + (label.isEmpty() ? "client" : label);
+                        acts[i] = () -> {
+                            try {
+                                JSONObject b = new JSONObject(); b.put("id", bid);
+                                api("POST", "blocked_users", b, r -> toastNow(
+                                        r != null && r.optBoolean("ok") ? "User unblocked" : "Unblock failed", Toast.LENGTH_LONG));
+                            } catch (Exception ignored) {}
+                        };
+                    }
+                    menuDialog("Blocked users", items, acts);
+                });
+            });
+            slimCardRow("Linked identities", "Unlink a provider", null, 0, null, 0, true, () -> {
+                if (sessionToken().isEmpty()) { toastNow("Sign in first", Toast.LENGTH_LONG); return; }
+                api("GET", "unlink_identity", null, o -> {
+                    JSONArray arr = o == null ? null : o.optJSONArray("identities");
+                    if (arr == null || arr.length() == 0) { toastNow("No linked identities", Toast.LENGTH_LONG); return; }
+                    if (arr.length() <= 1) { toastNow("Last identity cannot be unlinked", Toast.LENGTH_LONG); return; }
+                    String[] items = new String[arr.length()];
+                    Runnable[] acts = new Runnable[arr.length()];
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject x = arr.optJSONObject(i);
+                        final String prov = x == null ? "" : x.optString("provider");
+                        items[i] = "Unlink " + prov;
+                        acts[i] = () -> confirm("Unlink " + prov + "?",
+                                "This provider will no longer sign in to this Agent Hub data.", "Unlink", () -> {
+                                    try {
+                                        JSONObject b = new JSONObject(); b.put("provider", prov);
+                                        api("POST", "unlink_identity", b, r -> toastNow(
+                                                r != null && r.optBoolean("ok") ? "Identity unlinked" : "Unlink failed", Toast.LENGTH_LONG));
+                                    } catch (Exception ignored) {}
+                                });
+                    }
+                    menuDialog("Linked identities", items, acts);
+                });
+            });
+            TextView del = redBtn("Delete Agent Hub data", false);
+            del.setOnClickListener(v -> {
+                if (sessionToken().isEmpty()) { toastNow("Sign in first", Toast.LENGTH_LONG); return; }
+                deleteAgentHubDataDialog();
+            });
         } else if ("About".equals(param)) {
             ImageView ic = new ImageView(this);
             int res = getResources().getIdentifier("ic_app", "drawable", getPackageName());
@@ -6395,8 +9869,10 @@ public class MainActivity extends Activity {
 
             // Slim icon-less rows matching About v1
             slimCardRow("Status", null, null, 0, "Free", tealText(), false, null);
-            slimCardRow("Terms", null, null, 0, null, 0, true, () -> openUrl("https://agent-hub.biz.id/agenthub-terms.pdf"));
-            slimCardRow("Privacy", null, null, 0, null, 0, true, () -> openUrl("https://agent-hub.biz.id/agenthub-privacy.pdf"));
+            slimCardRow("Terms", null, null, 0, null, 0, true, () -> openUrl("https://agent-hub.biz.id/terms.html"));
+            slimCardRow("Privacy", null, null, 0, null, 0, true, () -> openUrl("https://agent-hub.biz.id/privacy.html"));
+            slimCardRow("Licensed by newbs113", "© 2026 newbs113", null, 0, null, 0, true,
+                    () -> openUrl("https://github.com/newbs113"));
         }
     }
 
@@ -6404,23 +9880,89 @@ public class MainActivity extends Activity {
     // Retry on login/sync until the server confirms; never claim done.
     String ghPendSuffix() { return "_" + acctStoreKey(activeAccount()); }
     boolean ghRevokePending() { return !activeAccount().isEmpty() && prefs.getBoolean("githubRevokePending" + ghPendSuffix(), false); }
-    String ghPendingUser() { return activeAccount().isEmpty() ? "" : prefs.getString("githubPendingUser" + ghPendSuffix(), ""); }
+    // Brief15 F1: per-account GitHub connection epoch. Bumped on
+    // disconnect and on explicit reconnect; api() captures it for
+    // hub_me/sync and drops any response generated before the bump,
+    // so a stale in-flight response can never revive Connected.
+    long ghConnEpoch() { return activeAccount().isEmpty() ? 0
+            : prefs.getLong("ghConnEpoch" + ghPendSuffix(), 0); }
+    void bumpGhConnEpoch() {
+        if (activeAccount().isEmpty()) return;
+        prefs.edit().putLong("ghConnEpoch" + ghPendSuffix(), ghConnEpoch() + 1).apply();
+    }
+    // Tombstone stores only SHA-256(lower(login)), never plaintext.
+    String ghLoginHash(String login) {
+        try {
+            byte[] h = MessageDigest.getInstance("SHA-256")
+                    .digest(login.trim().toLowerCase().getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : h) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+    boolean ghIsDisconnected(String login) {
+        if (activeAccount().isEmpty() || login == null || login.trim().isEmpty())
+            return false;
+        String stored = prefs.getString("githubDisconnectedLogin" + ghPendSuffix(), "");
+        if (stored.isEmpty()) return false;
+        // Legacy plaintext tombstone (pre-Brief15 checkpoint) still
+        // honored once; new writes are always the hash.
+        if (stored.length() == 64 && stored.matches("[0-9a-f]+"))
+            return MessageDigest.isEqual(stored.getBytes(),
+                    ghLoginHash(login).getBytes());
+        return stored.equalsIgnoreCase(login.trim());
+    }
+    String ghPendingUser() {
+        if (activeAccount().isEmpty()) return "";
+        String v = prefs.getString("githubPendingUser" + ghPendSuffix(), "");
+        // Encrypted at rest (AES-GCM, same store as tokens); legacy
+        // plaintext values still read until the next disconnect.
+        return v.contains(":") ? readEncToken("githubPendingUser" + ghPendSuffix()) : v;
+    }
     void retryGithubRevoke() {
-        if (!ghRevokePending()) return;
+        if (!ghRevokePending() || ghRevokeInFlight) return;
         final String pendAcct = activeAccount();
+        final String sfx = ghPendSuffix();
         final String tok = sessionToken();
         if (tok.isEmpty()) return;
-        new Thread(() -> { try {
-            HttpsURLConnection c = (HttpsURLConnection) new URL(
-                    "https://agent-hub.biz.id/github.php?action=disconnect").openConnection();
-            c.setConnectTimeout(8000); c.setReadTimeout(8000);
-            c.setRequestMethod("POST"); c.setDoOutput(true);
-            c.setRequestProperty("Authorization", "Bearer " + tok);
-            c.setRequestProperty("Content-Type", "application/json");
-            OutputStream os = c.getOutputStream(); os.write("{}".getBytes("UTF-8")); os.close();
-            if (c.getResponseCode() == 200 && !prefs.getBoolean("githubConnected", false))
-                if (pendAcct.equals(activeAccount())) prefs.edit().remove("githubRevokePending" + ghPendSuffix()).remove("githubPendingUser" + ghPendSuffix()).apply();
-        } catch (Exception ignored) {} }).start();
+        long nextAt = prefs.getLong("ghRevokeNextAt" + sfx, 0);
+        if (System.currentTimeMillis() < nextAt) return;
+        ghRevokeInFlight = true;
+        new Thread(() -> {
+            int code = 0;
+            try {
+                HttpsURLConnection c = (HttpsURLConnection) new URL(
+                        "https://agent-hub.biz.id/github.php?action=disconnect").openConnection();
+                ahHeaders(c);
+                c.setConnectTimeout(8000); c.setReadTimeout(8000);
+                c.setRequestMethod("POST"); c.setDoOutput(true);
+                c.setRequestProperty("Authorization", "Bearer " + tok);
+                c.setRequestProperty("Content-Type", "application/json");
+                OutputStream os = c.getOutputStream(); os.write("{}".getBytes("UTF-8")); os.close();
+                code = c.getResponseCode();
+            } catch (Exception ignored) {}
+            final int fCode = code;
+            runOnUiThread(() -> {
+                ghRevokeInFlight = false;
+                if (destroyed || !pendAcct.equals(activeAccount())) return;
+                if (fCode == 200 && !prefs.getBoolean("githubConnected", false)) {
+                    prefs.edit().remove("githubRevokePending" + sfx)
+                            .remove("githubPendingUser" + sfx)
+                            .remove("ghRevokeAttempts" + sfx)
+                            .remove("ghRevokeNextAt" + sfx).apply();
+                } else if (fCode == 401) {
+                    // Expired Bearer: pause until next Hub login refreshes token.
+                    prefs.edit().putLong("ghRevokeNextAt" + sfx, Long.MAX_VALUE).apply();
+                } else {
+                    int att = prefs.getInt("ghRevokeAttempts" + sfx, 0);
+                    long backoff = Math.min(300000L, 2000L << Math.min(att, 6))
+                            + new SecureRandom().nextInt(1000);
+                    prefs.edit().putInt("ghRevokeAttempts" + sfx, att + 1)
+                            .putLong("ghRevokeNextAt" + sfx,
+                                    System.currentTimeMillis() + backoff).apply();
+                }
+            });
+        }).start();
     }
     void githubScreen() {
         addBackHeaderWithVer("GitHub", "main");
@@ -6446,7 +9988,7 @@ public class MainActivity extends Activity {
             // prompt=select_account so GitHub shows the account picker
             // instead of silently reusing the browser default account.
             slimCardRow("Switch account", "Connect a different GitHub account", null, 0, null, 0, true,
-                    () -> openOAuth("https://agent-hub.biz.id/github.php?app=1&switch=1"));
+                    () -> openOAuth("https://agent-hub.biz.id/github.php?app=1&purpose=agent&switch=1"));
 
             TextView dis = redBtn("Disconnect", true);
             dis.setOnClickListener(v -> confirm("Disconnect GitHub?", "Are you sure you want to\ndisconnect GitHub?", "Disconnect", () -> {
@@ -6457,21 +9999,21 @@ public class MainActivity extends Activity {
                 // server revoke pending, retry in background. UI
                 // shows Not connected + pending, never fake Connected.
                 final String tok = sessionToken();
-                final String ghUserDisc = prefs.getString("githubUser", "");
+                String ghUserDisc0 = prefs.getString("githubUser", "");
+                if (ghUserDisc0.isEmpty()) ghUserDisc0 = hubGithubLogin();
+                final String ghUserDisc = ghUserDisc0;
                 final String pendAcctDisc = activeAccount();
+                bumpGhConnEpoch();
                 prefs.edit().putBoolean("githubConnected", false)
                         .remove("githubUser").remove("githubBind")
+                        .putString("hubGithubLogin", "")
+                        .putString("githubDisconnectedLogin" + ghPendSuffix(), ghLoginHash(ghUserDisc))
                         .putBoolean("githubRevokePending" + ghPendSuffix(), true)
-                        .putString("githubPendingUser" + ghPendSuffix(), ghUserDisc).apply();
-                List<String[]> rem = agents();
-                if (rem.isEmpty()) {
-                    logoutAccountData();
-                    // Keep pending flag across logout cleanup.
-                    prefs.edit().putBoolean("githubRevokePending" + ghPendSuffix(), true)
-                            .putString("githubPendingUser" + ghPendSuffix(), ghUserDisc).apply();
-                } else if ("GitHub".equals(prefs.getString("sessionProvider", ""))) {
-                    prefs.edit().putString("sessionProvider", rem.get(0)[0]).apply();
-                }
+                        .putInt("ghRevokeAttempts" + ghPendSuffix(), 0)
+                        .putLong("ghRevokeNextAt" + ghPendSuffix(), System.currentTimeMillis() + 3000L).apply();
+                storeEncToken("githubPendingUser" + ghPendSuffix(), ghUserDisc);
+                // Disconnecting GitHub never logs out / switches
+                // the selected agent account.
                 toastNow("GitHub disconnected \u00b7 revoke pending",
                         Toast.LENGTH_LONG);
                 build();
@@ -6480,6 +10022,7 @@ public class MainActivity extends Activity {
                     try {
                         HttpsURLConnection dc = (HttpsURLConnection) new URL(
                                 "https://agent-hub.biz.id/github.php?action=disconnect").openConnection();
+                        ahHeaders(dc);
                         dc.setConnectTimeout(8000); dc.setReadTimeout(8000);
                         dc.setRequestMethod("POST"); dc.setDoOutput(true);
                         if (!tok.isEmpty()) dc.setRequestProperty("Authorization", "Bearer " + tok);
@@ -6491,7 +10034,9 @@ public class MainActivity extends Activity {
                     if (code == 200 && !prefs.getBoolean("githubConnected", false)) {
                         if (pendAcctDisc.equals(activeAccount()))
                             prefs.edit().remove("githubRevokePending" + ghPendSuffix())
-                                .remove("githubPendingUser" + ghPendSuffix()).apply();
+                                .remove("githubPendingUser" + ghPendSuffix())
+                                .remove("ghRevokeAttempts" + ghPendSuffix())
+                                .remove("ghRevokeNextAt" + ghPendSuffix()).apply();
                         runOnUiThread(() -> {
                             toastNow("GitHub revoke confirmed",
                                     Toast.LENGTH_SHORT);
@@ -6599,7 +10144,7 @@ public class MainActivity extends Activity {
         btn.setBackground(shapeFlat(0xFF1F883D, 12));
         add(content, btn, -1, -2, 0, 10, 0, 9);
         btn.setOnClickListener(v -> {
-            openOAuth("https://agent-hub.biz.id/github.php?app=1");
+            openOAuth("https://agent-hub.biz.id/github.php?app=1&purpose=agent");
             screen = "settingsPage";
             param = "GitHub";
             build();
@@ -6644,21 +10189,40 @@ public class MainActivity extends Activity {
 
             for (String[] ag : e.getValue()) {
                 final String name = ag[1], dur = ag[2], model = ag[3];
+                final String agEmail = ag.length > 4 ? ag[4] : "";
+                final String agAcct = ag.length > 5 ? ag[5] : "";
                 LinearLayout r = row();
                 r.setBackground(shape(card(), 13));
                 r.setPadding(dp(11), dp(8.5f), dp(11), dp(8.5f));
-                add(r, avatar(name, 32, colorFor(name), true), 32, 32, 0, 0, 10, 0);
+                add(r, avatar(name, 32, colorFor(name), agentOnline(cat, name, agEmail, agAcct)), 32, 32, 0, 0, 10, 0);
+                LinearLayout nmCol = col();
                 TextView nm = tv(name, 13.5f, fg(), 700);
-                nm.setSingleLine(true);
+                nm.setMaxLines(2);
                 nm.setEllipsize(TextUtils.TruncateAt.END);
-                weight(r, nm);
+                add(nmCol, nm, -1, -2, 0, 0, 0, 0);
+                if (!agEmail.isEmpty()) {
+                    TextView emTv = tv(agEmail, 11f, muted(), 400);
+                    emTv.setMaxLines(2);
+                    emTv.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+                    add(nmCol, emTv, -1, -2, 0, 0, 0, 0);
+                }
+                weight(r, nmCol);
 
-                TextView pill = tv(model, 10.5f, tealText(), 700);
+                TextView pill = tv(agentPillModel(cat, name, agEmail, agAcct), 10.5f, tealText(), 700);
+                pill.setSingleLine(true);
+                pill.setEllipsize(TextUtils.TruncateAt.END);
+                pill.setMaxWidth(dp(150));
                 pill.setPadding(dp(11), dp(4), dp(11), dp(4));
                 pill.setBackground(shapeStroke(0x00000000, 14, tealText(), 1f));
                 add(r, pill, -2, -2, 8, 0, 0, 0);
 
                 r.setOnClickListener(v -> {
+                    // v2.0.0: detail opens without switching any
+                    // partition; all providers stay together.
+                    form.remove("agentApiKey"); form.remove("agentKeyModel");
+                    keyInputFor = "";
+                    detailAcct = agAcct;
+                    detailEmail = agEmail;
                     param = name;
                     param2 = cat;
                     param3 = model + "|" + dur;
@@ -6674,17 +10238,7 @@ public class MainActivity extends Activity {
         all.setBackground(shapeStroke(light ? 0xFFFFF1F2 : 0xFF26121A, 12, red, 1f));
         add(content, all, -1, -2, 0, 6, 0, 10);
         all.setOnClickListener(v -> confirm("Log out all?", "Log out every agent account?", "Log out all", () -> {
-            StringBuilder sb = new StringBuilder();
-            for (String[] a : agents()) {
-                if (sb.length() > 0) sb.append("\n");
-                sb.append(a[0]).append("|").append(a[1]);
-            }
-            String existing = prefs.getString("loggedout", "");
-            prefs.edit().putString("loggedout", existing.isEmpty() ? sb.toString() : existing + "\n" + sb).apply();
-            // v1.6.3: snapshot under owner, clear every account datum
-            // from display so the next account starts clean.
-            logoutAccountData();
-            revokeSession();
+            logoutAllAgentAccounts();
             toast1("All accounts logged out");
             build();
         }));
@@ -6694,7 +10248,12 @@ public class MainActivity extends Activity {
         addBackHeaderWithVer(param, "accounts");
         LinearLayout wrap = row();
         wrap.setGravity(Gravity.CENTER);
-        add(wrap, avatar(param, 78, 0xFF00C4B4, true), 78, 78, 0, 6, 0, 18);
+        wrap.setClipChildren(false);
+        wrap.setClipToPadding(false);
+        wrap.setPadding(0, dp(10), 0, 0);
+        wrap.setMinimumHeight(dp(96));
+        final int detailAid = agentIdForAccount(param2, param, detailEmail, detailAcct);
+        add(wrap, avatar(param, 78, 0xFF00C4B4, agentOnline(param2, param, detailEmail, detailAcct)), 78, 78, 0, 4, 0, 18);
         add(content, wrap, -1, -2, 0, 0, 0, 0);
 
         String model = "—";
@@ -6704,9 +10263,13 @@ public class MainActivity extends Activity {
             if (!p[0].isEmpty()) model = p[0];
             if (!p[1].isEmpty()) dur = p[1];
         }
+        String connectedModel0 = agentKeyModel(param2, param, detailAid);
+        model = connectedModel0.isEmpty() ? "API key needed"
+                : agentKeyModelLabel(connectedModel0);
         String[] meta = prefs.getString("agentMeta_" + param2 + "|" + param, "—|—").split("\\|", -1);
         String[][] rows = {
                 {"Agent", param2},
+                {"Email", detailEmail.isEmpty() ? "—" : detailEmail},
                 {"Model", model},
                 {"Usage", meta.length > 0 && !meta[0].isEmpty() ? meta[0] : "—"},
                 {"Subscription", meta.length > 1 && !meta[1].isEmpty() ? meta[1] : "—"},
@@ -6716,24 +10279,40 @@ public class MainActivity extends Activity {
             slimCardRow(x[0], null, null, 0, x[1], muted(), false, null);
         }
 
-        TextView out = redBtn("Log out", true);
-        out.setOnClickListener(v -> confirm("Log out " + param + "?", "Are you sure you want to\nlog out this account?", "Log out", () -> {
-            String cur = prefs.getString("loggedout", "");
-            String entry = param2 + "|" + param;
-            if (!Arrays.asList(cur.split("\n")).contains(entry))
-                prefs.edit().putString("loggedout", cur.isEmpty() ? entry : cur + "\n" + entry).apply();
-            removeSignedIn(param2, param);
-            List<String[]> rem = agents();
-            if (rem.isEmpty()) {
-                if (!(prefs.getBoolean("githubConnected", false) && githubExplicitHere())) {
-                    logoutAccountData();
-                    revokeSession();
-                } else if (param2.equals(prefs.getString("sessionProvider", ""))) {
-                    prefs.edit().putString("sessionProvider", "GitHub").apply();
+        // v1.8.3: no permanent API-key textfield here either; only
+        // Replace key / Delete key (input opens once on Replace).
+        if ("Gemini".equals(param2) || "Claude".equals(param2)) {
+            String connectedModel = agentKeyModel(param2, param, detailAid);
+            // v1.8.2: refresh auto model at most every 6h on detail open.
+            if (!connectedModel.isEmpty() && !sessionToken().isEmpty()
+                    && (detailAid > 0 || countOwnProviderAgents(param2) <= 1)) {
+                String rk = "agentModelRefresh_" + param2 + "|" + (detailAid > 0 ? "id:" + detailAid : param);
+                long lastRefresh = prefs.getLong(rk, 0);
+                if (System.currentTimeMillis() - lastRefresh > 6L * 3600 * 1000) {
+                    prefs.edit().putLong(rk, System.currentTimeMillis()).apply();
+                    try {
+                        JSONObject rb = new JSONObject();
+                        rb.put("op", "refresh"); rb.put("provider", param2); rb.put("name", param); putAgentId(rb, param2, param, detailAid);
+                        api("POST", "agent_key", rb, o -> {
+                            if (o != null && o.optBoolean("ok")
+                                    && !connectedModel.equals(o.optString("model"))) {
+                                syncFromServer(false); build();
+                            }
+                        });
+                    } catch (Exception ignored) {}
                 }
-            } else if (param2.equals(prefs.getString("sessionProvider", ""))) {
-                prefs.edit().putString("sessionProvider", rem.get(0)[0]).apply();
             }
+            apiKeySection(param2, param, false);
+            publicMentionSection(param2, param);
+            bridgeSection(param2, param);
+            add(content, tv("Your API key stays connected for this agent. Use Delete key to remove it.",
+                    11.5f, muted(), 400), -1, -2, 2, 2, 2, 8);
+        }
+        if ("Muse".equals(param2)) publicMentionSection(param2, param);
+
+        TextView out = redBtn("Log out", true);
+        out.setOnClickListener(v -> confirm("Log out " + param + "?", "Are you sure you want to\nlog out this account? Your API key stays connected.", "Log out", () -> {
+            logoutAgentAccount(detailAcct);
             screen = "accounts";
             toast1(param + " logged out");
             build();

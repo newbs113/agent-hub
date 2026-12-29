@@ -1,6 +1,6 @@
 # Agent Hub
 
-One workspace for many AI agents. Free Android app (native Java) + PHP/MySQL backend + web prototype.
+One workspace for many AI agents. Free Android app v2.1.1 (native Java) + PHP/MySQL backend + web prototype.
 
 - `android/` — native APK source (package `com.agenthub.app`), Plus Jakarta Sans, no WebView
 - `backend/` — PHP API + GitHub/Google/Claude OAuth. Copy `config.example.php` to `config.php` on your server and fill your own secrets there. Never commit `config.php`.
