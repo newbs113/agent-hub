@@ -914,16 +914,21 @@ function ah_rate_hit($db,$key,$limit,$window=60){
   if(mt_rand(1,64)===1){
    try{$db->prepare('DELETE FROM rate_limits WHERE win<?')->execute([$win-1500]);}catch(Exception $ep){}
   }
-  try{
-   $db->prepare('INSERT INTO rate_limits(k,c,win) VALUES(?,1,?)')
-      ->execute([$key,$win]);
-   return 1<=$limit;
-  }catch(Exception $e){
-   $db->prepare('UPDATE rate_limits SET c=CASE WHEN win=? THEN c+1 ELSE 1 END,win=? WHERE k=?')
-      ->execute([$win,$win,$key]);
+  // Perf: one upsert round-trip (was INSERT-fail + UPDATE + SELECT
+  // = 3 queries + exception on every hot request). Same fixed
+  // window, same fail-closed contract.
+  if(ah_is_sqlite($db)){
+   $st=$db->prepare('INSERT INTO rate_limits(k,c,win) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET c=CASE WHEN win=excluded.win THEN c+1 ELSE 1 END,win=excluded.win RETURNING c');
+   $st->execute([$key,$win]);
+   return (int)$st->fetchColumn()<=$limit;
   }
-  $st=$db->prepare('SELECT c FROM rate_limits WHERE k=? AND win=?');$st->execute([$key,$win]);
-  return (int)$st->fetchColumn()<=$limit;
+  $st=$db->prepare('INSERT INTO rate_limits(k,c,win) VALUES(?,1,?) ON DUPLICATE KEY UPDATE c=LAST_INSERT_ID(CASE WHEN win=VALUES(win) THEN c+1 ELSE 1 END),win=VALUES(win)');
+  $st->execute([$key,$win]);
+  // Qwen P0: fresh insert never runs the ODKU clause, so
+  // lastInsertId() would be a stale id from an earlier insert on
+  // this connection. rowCount 1=inserted (c=1), 2=updated.
+  if($st->rowCount()===1)return 1<=$limit;
+  return (int)$db->lastInsertId()<=$limit;
  }catch(Exception $e){return false;}
 }
 function ah_rate_ok($db,$bucket,$limit){
@@ -1361,14 +1366,21 @@ function ah_hub_issue_session($db,$hubId){
 }
 function ah_hub_auth_token($db,$tok){
  if(!is_string($tok)||strlen($tok)<32)return null;
+ // Perf: per-request cache (uid()/hubRowOrNull() repeat per
+ // handler) + one JOIN instead of session-then-hub queries.
+ // Request-scoped only; logout/delete handlers exit the request.
+ static $cache=[];
+ $th=hash('sha256',$tok);
+ if(array_key_exists($th,$cache))return $cache[$th];
  try{
-  $st=$db->prepare('SELECT hub_user_id,last_seen FROM hub_sessions WHERE token_hash=? AND expires>?');
-  $st->execute([hash('sha256',$tok),time()]);$r=$st->fetch(PDO::FETCH_ASSOC);
-  if(!$r)return null;
-  if(time()-(int)$r['last_seen']>3600)
+  $st=$db->prepare('SELECT hu.*,hs.last_seen hs_last_seen FROM hub_sessions hs JOIN hub_users hu ON hu.id=hs.hub_user_id WHERE hs.token_hash=? AND hs.expires>?');
+  $st->execute([$th,time()]);$r=$st->fetch(PDO::FETCH_ASSOC);
+  if(!$r)return $cache[$th]=null;
+  if(time()-(int)$r['hs_last_seen']>3600)
    $db->prepare('UPDATE hub_sessions SET last_seen=? WHERE token_hash=?')
-      ->execute([time(),hash('sha256',$tok)]);
-  return ah_hub_by_id($db,(int)$r['hub_user_id']);
+      ->execute([time(),$th]);
+  unset($r['hs_last_seen']);
+  return $cache[$th]=$r;
  }catch(Exception $e){return null;}
 }
 // OAuth purpose=hub identity resolution. Existing identity wins.

@@ -113,17 +113,15 @@ function ah_agent_status_map($db,$agentIds){
  foreach($ids as $id)$out[$id]=['has_key'=>false,'online'=>false,'can_reply'=>false,'status'=>'needs_key','model'=>''];
  if(!$ids)return $out;
  $ph=implode(',',array_fill(0,count($ids),'?'));
- try{$st=$db->prepare("SELECT agent_id,model FROM agent_api_keys WHERE agent_id IN ($ph)");
-  $st->execute($ids);
-  foreach($st->fetchAll(PDO::FETCH_ASSOC) as $kr){
-   $id=(int)$kr['agent_id'];
-   $out[$id]=['has_key'=>true,'online'=>true,'can_reply'=>true,'status'=>'online','model'=>(string)($kr['model']??'')];}
- }catch(Exception $e){}
- try{$st=$db->prepare("SELECT agent_id,MAX(last_seen) ls FROM bridge_tokens WHERE agent_id IN ($ph) AND revoked=0 AND expires>? GROUP BY agent_id");
-  $st->execute(array_merge($ids,[time()]));
+ // Perf: key + bridge status in ONE query (was two round-trips
+ // on every sync/agents load).
+ try{$st=$db->prepare("SELECT agent_id,model,0 ls,1 has_key FROM agent_api_keys WHERE agent_id IN ($ph) UNION ALL SELECT agent_id,'' model,MAX(last_seen) ls,0 has_key FROM bridge_tokens WHERE agent_id IN ($ph) AND revoked=0 AND expires>? GROUP BY agent_id");
+  $st->execute(array_merge($ids,$ids,[time()]));
   foreach($st->fetchAll(PDO::FETCH_ASSOC) as $r){
    $id=(int)$r['agent_id'];if(!isset($out[$id]))continue;
-   if((int)$r['ls']>=time()-120){
+   if((int)$r['has_key']===1){
+    $out[$id]=['has_key'=>true,'online'=>true,'can_reply'=>true,'status'=>'online','model'=>(string)($r['model']??'')];
+   }elseif((int)$r['ls']>=time()-120){
     $out[$id]['online']=true;$out[$id]['can_reply']=true;$out[$id]['status']='online';
    }elseif($out[$id]['status']==='needs_key')$out[$id]['status']='offline';
   }

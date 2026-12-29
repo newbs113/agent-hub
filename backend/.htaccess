@@ -18,3 +18,15 @@
   </FilesMatch>
 </IfModule>
 Options -Indexes
+# Perf: static pages (landing/terms/privacy/delete-account) were
+# served DYNAMIC with no Cache-Control: every hit paid full origin
+# TTFB (p50 3-5s live). Browser cache 5m + edge s-maxage 10m.
+# Cloudflare still needs a cache rule making HTML eligible.
+<IfModule mod_headers.c>
+  <FilesMatch "\.(html|htm)$">
+    Header set Cache-Control "public, max-age=300, s-maxage=600, stale-while-revalidate=3600"
+  </FilesMatch>
+</IfModule>
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/plain text/css application/javascript application/json
+</IfModule>

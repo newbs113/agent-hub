@@ -1,5 +1,41 @@
 <?php
 header('Content-Type: application/json');
+// Perf: method enforcement FIRST, before session/config/libs/DB.
+// A 405 previously paid full bootstrap + PDO connect (seconds on
+// shared hosting). Headers mirror ah_security_headers(false).
+$ahActionEarly=is_string($_GET['action']??null)?$_GET['action']:'';
+$ahMethodEarly=strtoupper((string)($_SERVER['REQUEST_METHOD']??'GET'));
+$ahMethodsEarly=[
+ 'hub_signup'=>['POST'],'hub_login'=>['POST'],'hub_me'=>['GET','POST'],
+ 'hub_logout'=>['POST'],'bridge_poll'=>['POST'],'bridge_reply'=>['POST'],
+ 'bridge_issue'=>['POST'],'bridge_revoke'=>['POST'],'bridge_status'=>['POST'],
+ 'oauth_state'=>['POST'],'provider_bind'=>['POST'],'github_bind'=>['POST'],
+ 'exchange'=>['POST'],'sync'=>['GET'],'provider_login'=>['POST'],
+ 'logout'=>['POST'],'me'=>['GET'],
+ 'agents'=>['GET','POST','DELETE'],'spaces'=>['GET','POST','DELETE'],
+ 'projects'=>['GET','POST','DELETE'],'media'=>['GET','POST','DELETE'],
+ 'delete_records'=>['POST'],'messages'=>['GET','POST'],
+ 'join_space'=>['POST'],'leave_space'=>['POST'],
+ 'space_agent'=>['GET','POST','DELETE'],'space_agents'=>['GET','POST','DELETE'],
+ 'discover'=>['GET'],'file'=>['GET'],
+ 'use_project'=>['POST'],'download_media'=>['POST'],'upload'=>['POST'],
+ 'merge_consent'=>['GET','POST'],
+ 'unlink_identity'=>['GET','POST'],'provider_accounts'=>['GET','POST'],
+ 'agent_optin'=>['GET','POST'],'agent_key'=>['GET','POST'],
+ 'report'=>['POST'],'block_user'=>['POST'],'blocked_users'=>['GET','POST'],
+ 'feedback'=>['POST'],'delete_account'=>['POST'],
+];
+if(isset($ahMethodsEarly[$ahActionEarly])&&!in_array($ahMethodEarly,$ahMethodsEarly[$ahActionEarly],true)){
+ header("Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+ header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()');
+ header('Referrer-Policy: no-referrer');header('X-Content-Type-Options: nosniff');
+ header('X-Frame-Options: DENY');
+ if((!empty($_SERVER['HTTPS'])&&$_SERVER['HTTPS']!=='off')||strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO']??''))==='https')
+  header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+ header('Allow: '.implode(', ',$ahMethodsEarly[$ahActionEarly]));
+ http_response_code(405);
+ echo json_encode(['error'=>'method','error_code'=>'method_not_allowed']);exit;
+}
 // v2.0.9 perf P0: Bearer requests skip the PHP session entirely
 // (session_start locks + serializes every poll/sync on shared
 // hosting). Cookie/web flows keep the session as before.
@@ -422,10 +458,13 @@ function mediaFileOk($detail){
   $detail=substr($detail,strlen('https://agent-hub.biz.id/'));
  $detail=explode('|',$detail)[0];
  if(strpos($detail,'storage/')!==0)return 0;
- static $base=null;
+ // Perf: discover/sync stat the same paths repeatedly.
+ static $base=null,$cache=[],$dirCache=[];
+ if(isset($cache[$detail]))return $cache[$detail];
  if($base===null)$base=realpath(__DIR__.'/storage')?:false;
- $f=__DIR__.'/'.$detail;
- return ($base&&strpos(realpath(dirname($f))?:'',$base)===0&&is_file($f))?1:0;
+ $f=__DIR__.'/'.$detail;$dir=dirname($f);
+ if(!array_key_exists($dir,$dirCache))$dirCache[$dir]=realpath($dir)?:'';
+ return $cache[$detail]=($base&&strpos($dirCache[$dir],$base)===0&&is_file($f))?1:0;
 }
 function mediaStoragePath($detail){
  $d=explode('|',trim((string)$detail))[0];
@@ -568,8 +607,8 @@ function ah_github_status($db,$u){
   return ['connected'=>$l?true:false,'login'=>$l?:''];
  }catch(Exception $e){return ['connected'=>false,'login'=>''];}
 }
-function ah_me_payload($db,$u){
- $hub=ah_hub_by_id($db,(int)$u);
+function ah_me_payload($db,$u,$hub=null){
+ if($hub===null)$hub=ah_hub_by_id($db,(int)$u);
  if($hub){
   $gh=ah_github_status($db,$u);
   $pub=ah_hub_public($db,$hub,$gh);
@@ -592,7 +631,7 @@ if($action==='sync'){
  $u=uid();if(!ah_rate_ok_user($db,'sync',180,$u))out(['error'=>'too many requests'],429);$r=[];$r['cleaned']=0;
  // v2.0.9 perf: cleanup audit + provider-name normalize moved OFF
  // sync (normalize runs once in ah_ensure schema bump + on link).
- $r['me']=ah_me_payload($db,$u);
+ $r['me']=ah_me_payload($db,$u,hubRowOrNull());
  // v2: ALL hub agents together (every provider/email), projects
  // and media owned by the hub account.
  try{$st=$db->prepare("SELECT id,name,detail,visibility,provider_account_id,provider_email,COALESCE(public_mention_optin,0) public_mention_optin FROM agents WHERE user_id=? ORDER BY id ASC");
@@ -681,7 +720,7 @@ if($action==='logout'){if(ah_cross_site())out(['error'=>'csrf'],403);$b=ah_beare
   $db->prepare('DELETE FROM native_sessions WHERE token_hash=?')->execute([hash('sha256',$b)]);
  }
  if(session_status()===PHP_SESSION_ACTIVE)session_destroy();out(['ok'=>true]);}
-if($action==='me'){out(ah_me_payload($db,uid()));}
+if($action==='me'){$u=uid();out(ah_me_payload($db,$u,hubRowOrNull()));}
 $tables=['agents','spaces','projects','media'];
 // v2.1.1 P0: atomic owner agent_id binding during POST spaces so
 // Create Space never relies on a client delayed timer that build()
@@ -1161,13 +1200,18 @@ if($action==='space_agent'||$action==='space_agents'){
       'agent_id'=>(int)$agentId,'agents'=>$agents,'space_agents'=>$agents]);
 }
 if($action==='discover'){
- header('Cache-Control: no-store, no-cache, must-revalidate');
  // v1.9.3: looser limit, keyed per user when signed in (shared
  // emulator/NAT egress IPs no longer throttle everyone), per IP
  // only for anonymous. 600/min either way (was 240/min per IP).
  $discUid=uidOrNull()?:0;
  $discOk=$discUid>0?ah_rate_ok_user($db,'discover',600,$discUid)
                    :ah_rate_ok($db,'discover',600);
+ // Perf: anonymous Discover is public-only (mine=0, no blocks),
+ // safe for 20s edge cache; signed-in stays no-store. Needs a
+ // Cloudflare cache rule for api.php?action=discover (the current
+ // /*.php bypass blocks edge caching regardless of this header).
+ header($discUid>0?'Cache-Control: no-store, no-cache, must-revalidate'
+  :'Cache-Control: public, max-age=20, s-maxage=20, stale-while-revalidate=60');
  if(!$discOk){header('Retry-After: 60');out(['error'=>'too many requests'],429);}
  // v1.7.2: no destructive cleanup scan on Discover (slow, timed
  // out empty; sync still runs it). Public rows only, read-only.
@@ -1183,7 +1227,7 @@ if($action==='discover'){
   // also carry a .local email, and flagging every hub row legacy
   // (live bug) hid/mislabelled real Public content. Media is
   // over-fetched so ghost filtering cannot empty Discover.
-  $discLimit=$t==='media'?500:50;
+  $discLimit=$t==='media'?200:50;
   // v2.0.9: joined via JOIN in the same query (was one query per
   // space row + DDL per Discover load).
   $joinedSel=$t==='spaces'?",(space_members.user_id IS NOT NULL) _joined":"";
