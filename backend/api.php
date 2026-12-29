@@ -1247,8 +1247,7 @@ if($action==='file'){
  $reqUid=uidOrNull();
  if($reqUid&&ah_blocked_between($db,$reqUid,(int)$rec['user_id'])&&$reqUid!==(int)$rec['user_id'])
   out(['error'=>'not found'],404);
- if(strtolower(trim((string)$rec['visibility']))!=='public'
-    &&uidOrNull()!==(int)$rec['user_id'])
+ if(!ah_is_public_vis($rec['visibility'])&&$reqUid!==(int)$rec['user_id'])
   out(['error'=>'login'],401);
  $f=__DIR__.'/'.$rel;$base=realpath(__DIR__.'/storage');
  if(!$base||strpos(realpath(dirname($f))?:'',$base)!==0||!is_file($f))out(['error'=>'not found'],404);
@@ -1258,7 +1257,7 @@ if($action==='file'){
  header('Content-Disposition: inline; filename="'.basename($f).'"');
  header('X-Content-Type-Options: nosniff');
  header("Content-Security-Policy: default-src 'none'; sandbox");
- header('Cache-Control: '.($rec['visibility']==='Public'?'public, max-age=86400':'private, no-store'));
+ header('Cache-Control: '.(ah_is_public_vis($rec['visibility'])?'public, max-age=86400':'private, no-store'));
  $size=filesize($f);$start=0;$end=$size-1;
  if(preg_match('/bytes=(\d*)-(\d*)/',$_SERVER['HTTP_RANGE']??'',$rm)&&($rm[1]!==''||$rm[2]!=='')){
   if($rm[1]===''){$start=max(0,$size-(int)$rm[2]);}
@@ -1774,7 +1773,7 @@ if($action==='report'||$action==='block_user'){
   $body=trim((string)($in['body']??''));
   if($sid<=0||$sender===''||$body===''||strlen($body)>4000)out(['error'=>'bad request'],422);
   if(!ah_space_access($db,$sid,$u))out(['error'=>'not found'],404);
-  $st=$db->prepare('SELECT messages.id,messages.user_id,messages.body FROM messages JOIN users ON users.id=messages.user_id LEFT JOIN hub_users ON hub_users.id=messages.user_id WHERE messages.space_id=? AND (LOWER(COALESCE(hub_users.username,\'\'))=? OR LOWER(users.email)=? OR LOWER(COALESCE(messages.sender,\'\'))=?) ORDER BY messages.id DESC LIMIT 50');
+  $st=$db->prepare('SELECT messages.id,messages.user_id,messages.body FROM messages LEFT JOIN users ON users.id=messages.user_id LEFT JOIN hub_users ON hub_users.id=messages.user_id WHERE messages.space_id=? AND (LOWER(COALESCE(hub_users.username,\'\'))=? OR LOWER(COALESCE(users.email,\'\'))=? OR LOWER(COALESCE(messages.sender,\'\'))=?) ORDER BY messages.id DESC LIMIT 50');
   $st->execute([$sid,$sender,$sender,$sender]);$r=null;
   $norm=function($x){return trim(preg_replace('/[|\r\n]+/',' ',(string)$x));};
   foreach($st->fetchAll(PDO::FETCH_ASSOC) as $cand)if($norm($cand['body'])===$norm($body)){$r=$cand;break;}

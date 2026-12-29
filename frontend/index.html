@@ -248,10 +248,10 @@ function renderSettings(){
  <div class="setrow"><span class="ava" style="background:${grad(email)}">${esc(email[0].toUpperCase())}</span><span class="grow"><b>${esc(email)}</b></span><span class="free">FREE</span></div>
  <div class="setrow" id="githubCard"><span class="ic" style="background:#3a3a42">G</span><span class="grow"><b>GitHub</b><small>Checking...</small></span><span class="chev">›</span></div>
  ${rows.map(r=>`<div class="setrow"><span class="ic" style="background:${r[1]}">${r[0]}</span><span class="grow"><b>${r[2]}</b><small>${r[3]}</small></span><span class="chev">›</span></div>`).join("")}
- <a href="agenthub-terms.pdf" target="_blank"><div class="setrow"><span class="ic">📄</span><span class="grow"><b>Terms</b><small>Terms of Service</small></span><span class="chev">›</span></div></a>
- <a href="agenthub-privacy.pdf" target="_blank"><div class="setrow"><span class="ic">🔒</span><span class="grow"><b>Privacy</b><small>Privacy Policy</small></span><span class="chev">›</span></div></a>`;
+ <a href="terms.html" target="_blank"><div class="setrow"><span class="ic">📄</span><span class="grow"><b>Terms</b><small>Terms of Service</small></span><span class="chev">›</span></div></a>
+ <a href="privacy.html" target="_blank"><div class="setrow"><span class="ic">🔒</span><span class="grow"><b>Privacy</b><small>Privacy Policy</small></span><span class="chev">›</span></div></a>`;
  fetch('github.php?action=me').then(r=>r.json()).then(g=>{const c=document.getElementById('githubCard');if(!c)return;
- c.innerHTML=g.connected?`<span class="ic"><img src="${esc(g.avatar_url)}" width="36" height="36" style="border-radius:50%"></span><span class="grow"><b>GitHub</b><small>${esc(g.login)} · <span style="color:#2ecc71">Connected</span></small></span><button class="ghost" onclick="fetch('github.php?action=disconnect').then(()=>location.reload())">Disconnect</button>`
+ c.innerHTML=g.connected?`<span class="ic"><img src="${esc(g.avatar_url)}" width="36" height="36" style="border-radius:50%"></span><span class="grow"><b>GitHub</b><small>${esc(g.login)} · <span style="color:#2ecc71">Connected</span></small></span><button class="ghost" onclick="fetch('github.php?action=disconnect',{method:'POST',headers:{'Content-Type':'application/json'}}).then(()=>location.reload())">Disconnect</button>`
  :`<span class="ic" style="background:#3a3a42">G</span><span class="grow"><b>GitHub</b><small>Not connected · Connect repo &amp; push</small></span><button class="usebtn" onclick="location.href='github.php'">Connect</button>`;}).catch(()=>{});
 }
 addBtn.onclick=()=>{
@@ -278,7 +278,7 @@ async function openSpace(id,name){
  window.currentSpace=id;addBtn.style.display="none";
  let r=await fetch('api.php?action=messages&space_id='+id);let d=r.ok?await r.json():[];
  app.innerHTML=`<div class="chathead"><button class="back" onclick="render()">‹</button><span class="ava" style="background:${grad(name)}">${esc(name[0].toUpperCase())}</span><span class="grow" style="flex:1"><b style="font-size:19px">${esc(name)}</b><br><small>Omega, Alpha, Beta, Gamma</small></span></div>
- <div id="chat" style="padding-bottom:70px">${d.map(m=>`<div class="bubblewrap me"><span class="bubble">${esc(m.body)}</span>${m.created_at?`<div class="btime">${esc(String(m.created_at).slice(11,16))}</div>`:""}</div>`).join("")||'<p class="muted">No messages yet</p>'}</div>
+ <div id="chat" style="padding-bottom:70px">${d.map(m=>`<div class="bubblewrap${m.mine?' me':''}"><span class="bubble">${esc(m.body)}</span>${m.created_at?`<div class="btime">${esc(String(m.created_at).slice(11,16))}</div>`:""}</div>`).join("")||'<p class="muted">No messages yet</p>'}</div>
  <div id="attachBox"></div>
  <div class="composer"><button class="plus" onclick="toggleAttach()">+</button><input id="msg" placeholder="Enter your text" onkeydown="if(event.key==='Enter')sendMsg()"><button class="send" onclick="sendMsg()" aria-label="Send">↵</button></div>`;
  window.scrollTo(0,document.body.scrollHeight);

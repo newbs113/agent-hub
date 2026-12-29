@@ -12,4 +12,4 @@ return [
 ];
 // v2.0.0 Hub accounts need NO new config keys. Deploy preserves
 // the live config.php + storage/ as-is; schema self-heals once
-// (storage/.schema_v208 marker). Never overwrite config.php.
+// (storage/.schema_v211 marker). Never overwrite config.php.
