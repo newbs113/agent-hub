@@ -1210,9 +1210,10 @@ if($action==='discover'){
  // safe for 20s edge cache; signed-in stays no-store. Needs a
  // Cloudflare cache rule for api.php?action=discover (the current
  // /*.php bypass blocks edge caching regardless of this header).
+ header('Vary: Authorization, Cookie');
  header($discUid>0?'Cache-Control: no-store, no-cache, must-revalidate'
   :'Cache-Control: public, max-age=20, s-maxage=20, stale-while-revalidate=60');
- if(!$discOk){header('Retry-After: 60');out(['error'=>'too many requests'],429);}
+ if(!$discOk){header('Cache-Control: no-store');header('Retry-After: 60');out(['error'=>'too many requests'],429);}
  // v1.7.2: no destructive cleanup scan on Discover (slow, timed
  // out empty; sync still runs it). Public rows only, read-only.
  $r=['ok'=>true];$me=$discUid;

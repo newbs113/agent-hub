@@ -922,12 +922,12 @@ function ah_rate_hit($db,$key,$limit,$window=60){
    $st->execute([$key,$win]);
    return (int)$st->fetchColumn()<=$limit;
   }
-  $st=$db->prepare('INSERT INTO rate_limits(k,c,win) VALUES(?,1,?) ON DUPLICATE KEY UPDATE c=LAST_INSERT_ID(CASE WHEN win=VALUES(win) THEN c+1 ELSE 1 END),win=VALUES(win)');
+  // Qwen ronde2: LAST_INSERT_ID(1) in VALUES makes fresh insert set
+  // the count too; ODKU sets it on update. Branch-independent, so
+  // rowCount semantics (affected vs found rows) cannot fail-open.
+  // k is PRIMARY KEY (DDL above), so ODKU always triggers on dup.
+  $st=$db->prepare('INSERT INTO rate_limits(k,c,win) VALUES(?,LAST_INSERT_ID(1),?) ON DUPLICATE KEY UPDATE c=LAST_INSERT_ID(CASE WHEN win=VALUES(win) THEN c+1 ELSE 1 END),win=VALUES(win)');
   $st->execute([$key,$win]);
-  // Qwen P0: fresh insert never runs the ODKU clause, so
-  // lastInsertId() would be a stale id from an earlier insert on
-  // this connection. rowCount 1=inserted (c=1), 2=updated.
-  if($st->rowCount()===1)return 1<=$limit;
   return (int)$db->lastInsertId()<=$limit;
  }catch(Exception $e){return false;}
 }
