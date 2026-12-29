@@ -148,6 +148,7 @@ function ah_int_fields($rows,$fields=['id','user_id','space_id','agent_id','agen
 function ah_space_agent_public($rows,$viewer){
  $out=[];
  foreach($rows as $r){
+  if((int)$r['agent_owner_id']!==(int)$viewer)continue; // v2.1.2 own only
   // provider_email is the agent owner's private distinguisher:
   // only the agent owner themselves sees it in a shared Space.
   if((int)$r['agent_owner_id']!==(int)$viewer)unset($r['provider_email']);
@@ -157,7 +158,7 @@ function ah_space_agent_public($rows,$viewer){
   $r['owner_id']=(int)$r['owner_id'];
   $r['added_by']=(int)$r['added_by'];$r['created']=(int)$r['created'];
   $r['provider_account_id']=(int)$r['provider_account_id'];
-  $r['public_mention_optin']=(int)($r['public_mention_optin']??0);
+  $r['public_mention_optin']=0;
   $r['owner_username']=strpos((string)($r['owner_username']??''),'@')===false
    ?(string)($r['owner_username']??''):''; // never an email
   $r['has_key']=(bool)$r['has_key'];
@@ -600,6 +601,7 @@ if($action==='sync'){
   $st->execute([$u]);$agentRows=$st->fetchAll(PDO::FETCH_ASSOC);
   foreach($agentRows as &$ar)$ar['public_mention_optin']=0;unset($ar);}
  $r['agents']=ah_int_fields(ah_agent_enrich_status($db,$agentRows));
+ foreach($r['agents'] as &$agx)$agx['public_mention_optin']=0;unset($agx);
  foreach(['projects','media'] as $t){$st=$db->prepare("SELECT id,name,detail,visibility FROM $t WHERE user_id=? ORDER BY id ASC");$st->execute([$u]);$r[$t]=ah_int_fields($st->fetchAll(PDO::FETCH_ASSOC));}
  // Connected provider accounts (multilogin list for Settings).
  $r['provider_accounts']=[];
@@ -1563,13 +1565,13 @@ if($action==='agent_optin'){
   $out=[];
   foreach(ah_agent_owner_agents($db,$u) as $a)
    $out[]=['agent_id'=>$a['agent_id'],'name'=>$a['name'],'provider'=>$a['provider'],
-           'public_mention_optin'=>(int)($a['public_mention_optin']??0)];
+           'public_mention_optin'=>0];
   out(['ok'=>true,'agents'=>$out]);
  }
  if(!ah_rate_ok_user($db,'agent_optin',30,$u))out(['ok'=>false,'error'=>'too many requests'],429);
  $agentId=(int)($in['agent_id']??0);
  $rawOn=$in['public_mention']??false;
- $on=($rawOn===true||$rawOn===1||$rawOn==='1'||$rawOn==='true')?1:0;
+ $on=0; // v2.1.2
  if($agentId<=0)out(['ok'=>false,'error'=>'agent_id'],422);
  $st=$db->prepare('UPDATE agents SET public_mention_optin=? WHERE id=? AND user_id=?');
  $st->execute([$on,$agentId,$u]);

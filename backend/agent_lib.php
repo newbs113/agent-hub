@@ -976,13 +976,11 @@ function ah_agent_handle_mentions($db,$cfg,$space,$humanUid,$triggerMsgId,$body)
  // A mentioner who blocks / is blocked by an agent owner gets no
  // reply from that agent (and no silent drop: see no-agent below
  // only when nothing eligible remains for that provider label).
- $explicit=array_values(array_filter($explicit,function($a)use($db,$humanUid){
-  return (int)$a['agent_owner_id']===(int)$humanUid
-   ||!(function_exists('ah_blocked_between')
-       &&ah_blocked_between($db,(int)$humanUid,(int)$a['agent_owner_id']));
+ $explicit=array_values(array_filter($explicit,function($a)use($humanUid){
+  return (int)$a['agent_owner_id']===(int)$humanUid; // v2.1.2 own only
  }));
  $isPublicEarly=strtolower(trim((string)($space['visibility']??'')))==='public';
- $hits=ah_agent_mentions($body,$members,ah_agent_owner_agents($db,$owner),
+ $hits=ah_agent_mentions($body,(int)$humanUid===$owner?$members:[],ah_agent_owner_agents($db,(int)$humanUid),
                          $explicit,$owner,$isPublicEarly,(int)$humanUid);
  // v2.0.9: same-label agents (two members' "Gemini Agent") -- if
  // ANY hit for that label is eligible for this mentioner (own
@@ -995,7 +993,7 @@ function ah_agent_handle_mentions($db,$cfg,$space,$humanUid,$triggerMsgId,$body)
   // sole truth; never retain a stale/merged 1 when DB says 0.
   $dbOptin=ah_agent_public_optin($db,$ho,(int)($h['agent_id']??0),$h['name'],$h['provider']);
   $hits[$hi]['public_mention_optin']=$dbOptin?1:0;
-  $elig=!$isPublicEarly||(int)$humanUid===$ho||$dbOptin;
+  $elig=(int)$humanUid===$ho;
   $lk=strtolower($h['provider'].'|'.$h['name']);
   if($elig)$labelEligible[$lk]=1;
   $hits[$hi]['_eligible']=$elig?1:0;
@@ -1048,8 +1046,7 @@ function ah_agent_handle_mentions($db,$cfg,$space,$humanUid,$triggerMsgId,$body)
   // mentions and Private Spaces are unaffected. No cap/cooldown
   // is burned; the bubble says exactly how to enable it.
   $isPublicSpace=strtolower(trim((string)($space['visibility']??'')))==='public';
-  if($isPublicSpace&&(int)$humanUid!==$agentOwner
-     &&!ah_agent_public_optin($db,$agentOwner,(int)($a['agent_id']??0),$a['name'],$a['provider'])){
+  if((int)$humanUid!==$agentOwner){
    $ownerName=trim((string)($a['owner_username']??''));
    if($ownerName===''&&function_exists('ah_owner_label'))
     $ownerName=(string)ah_owner_label($db,$agentOwner);
@@ -1059,8 +1056,7 @@ function ah_agent_handle_mentions($db,$cfg,$space,$humanUid,$triggerMsgId,$body)
    $ask=$ownerName!==''?'Ask @'.ltrim($ownerName,'@').' to turn them on'
     :'Ask the agent owner to turn them on';
    if(ah_agent_insert_system_once($db,$sid,$agentOwner,
-    $a['name'].' public mentions are off. '.$ask
-    .' in Settings > Accounts > '.$a['name'].' > Public mentions.',3600))$replies++;
+    $a['name'].' can only be mentioned by its owner.',3600))$replies++;
    $setStatus('optin_off');continue;
   }
   // One reply attempt per trigger per agent, even on retry/race.

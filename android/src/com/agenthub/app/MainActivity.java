@@ -30,7 +30,7 @@ import javax.crypto.*;
 import javax.crypto.spec.GCMParameterSpec;
 
 public class MainActivity extends Activity {
-    static final String APP_VERSION = "v2.1.1";
+    static final String APP_VERSION = "v2.1.2";
     static final String[] PROVIDERS = {"Muse", "Gemini", "Claude"};
     static final String[] COMPANIES = {"Meta", "Google", "Anthropic"};
     static final int[] MEDIA_PALETTE = {0xFF009B8D, 0xFFE55D5D, 0xFF4D88FF, 0xFFF2B441, 0xFF9366F9, 0xFF4CC970};
@@ -5651,7 +5651,7 @@ public class MainActivity extends Activity {
                 r.setPadding(dp(10), dp(8.5f), dp(10), dp(8.5f));
                 if (isSel) r.setBackground(shapeStroke(light ? 0xFFEFFCF9 : 0xFF252834, 11, teal, 1.2f));
                 add(r, providerIcon(p, 25), 25, 25, 0, 0, 11, 0);
-                add(r, tv(p, 14f, fg(), isSel ? 600 : 500), -2, -2, 0, 0, 0, 0);
+                add(r, tv("Muse".equals(p) ? "Muse \u00b7 Coming soon" : p, 14f, fg(), isSel ? 600 : 500), -2, -2, 0, 0, 0, 0);
                 spacer(r);
                 add(r, tv(COMPANIES[i], 12f, muted(), 400), -2, -2, 0, 0, isSel ? 8 : 4, 0);
                 if (isSel) add(r, iconView(Icons.glyph(this, "check", fg(), 15), 15), 15, 15, 0, 0, 0, 0);
@@ -5670,7 +5670,7 @@ public class MainActivity extends Activity {
         errTv.setGravity(Gravity.CENTER);
         addAccountErrRef = errTv;
         add(content, errTv, -1, -2, 4, 2, 4, addAccountError.isEmpty() ? 0 : 4);
-        TextView btn = primaryBtn(addAccountBusy ? "Connecting\u2026" : "Sign In", true);
+        TextView btn = primaryBtn(addAccountBusy ? "Connecting\u2026" : ("Muse".equals(selectedProvider) ? "Open Muse" : "Sign In"), true);
         addAccountBtnRef = btn;
         btn.setEnabled(!addAccountBusy);
         btn.setOnClickListener(v -> {
@@ -5690,9 +5690,11 @@ public class MainActivity extends Activity {
                 addAccountBusy = true;
                 openGoogleDirect(0);
             } else {
-                // In-place error, form (and typed email) untouched.
-                addAccountError = cat + " sign-in is not available yet";
+                // Muse has no public OAuth/API for Agent Hub yet.
+                // Open official panel; never create a fake agent.
+                addAccountError = "Muse sign-in coming soon \u00b7 opening muse.ai";
                 errTv.setText(addAccountError);
+                openProvider("Muse");
             }
         });
     }
@@ -6009,47 +6011,13 @@ public class MainActivity extends Activity {
     // by mentioning this agent in a Public Space.
     void publicMentionSection(String provider, String name) {
         if (!isProvider3(provider)) return;
-        final int agentId = agentIdForDetail(provider, name, detailEmail) > 0
-                ? agentIdForDetail(provider, name, detailEmail)
-                : (detailEmail.isEmpty() ? agentIdFromAcct(detailAcct) : 0);
-        final boolean on = agentId > 0 && prefs.getBoolean(
-                "publicMentionOptin_id_" + agentId, false);
-        fieldLabel("Space replies \u00b7 Public mentions");
-        TextView optDesc = tv(on
-                ? "On \u00b7 Space members can mention @" + name
-                        + " in Public Spaces and use your connected key."
-                : "Off \u00b7 only you can mention @" + name
-                        + " in Public Spaces. Other members cannot use your key.",
+        fieldLabel("Space replies \u00b7 Mentions");
+        TextView d = tv("Only you can mention @" + name
+                + ". Other clients cannot call your agent.",
                 12.5f, muted(), 400);
-        optDesc.setIncludeFontPadding(true);
-        optDesc.setPadding(0, dp(2), 0, dp(2));
-        add(content, optDesc, -1, -2, 2, 0, 2, 8);
-        if (agentId <= 0) {
-            add(content, tv("Sync this account first to change public mentions.",
-                    12.5f, muted(), 400), -1, -2, 2, 0, 2, 8);
-            return;
-        }
-        TextView toggle = on ? whiteBtn("Turn off public mentions")
-                : primaryBtn("Turn on public mentions", true);
-        toggle.setOnClickListener(v -> {
-            try {
-                JSONObject b = new JSONObject();
-                b.put("agent_id", agentId);
-                b.put("public_mention", !on);
-                toastNow("Saving public mentions\u2026", Toast.LENGTH_SHORT);
-                api("POST", "agent_optin", b, o -> {
-                    if (o != null && o.optBoolean("ok")) {
-                        prefs.edit().putBoolean("publicMentionOptin_id_"
-                                + agentId, !on).apply();
-                        toastNow(!on ? "Public mentions on"
-                                : "Public mentions off", Toast.LENGTH_LONG);
-                        build();
-                        syncFromServer(false);
-                    } else toastNow("Could not save public mentions",
-                            Toast.LENGTH_LONG);
-                });
-            } catch (Exception ignored) {}
-        });
+        d.setIncludeFontPadding(true);
+        d.setPadding(0, dp(2), 0, dp(8));
+        add(content, d, -1, -2, 2, 0, 2, 8);
     }
 
     // v1.9.7 internal test: Bridge mode beside API key mode.
@@ -6898,6 +6866,7 @@ public class MainActivity extends Activity {
             // same agent_id; drop legacy siblings when an explicit row
             // already exists for that owner+provider+name.
             for (String[] r : spaceServerAgents.getOrDefault(paramSid, new ArrayList<>())) {
+                if (!"1".equals(r[3])) continue; // v2.1.2 own agents only
                 String rOwner = r.length > 8 && !"0".equals(r[8])
                         ? "id:" + r[8]
                         : ("1".equals(r[3]) ? "mine"
@@ -6974,7 +6943,7 @@ public class MainActivity extends Activity {
                     }
                     // v2.0.9: public-mention status in the header,
                     // with the owner to ask when it is off.
-                    if ("Public".equals(spaceVisLabel)) {
+                    if (false) { // v2.1.2 no public mentions
                         boolean optin = ma.length > 5 && "1".equals(ma[5]);
                         String ow = ma.length > 6 ? ma[6] : "";
                         ab.append(optin ? " (public mentions on)"
